@@ -67,6 +67,10 @@
     <string name="connect_to_tailnet_prefix">"Connect again to talk to the other devices in the "</string>
     <string name="connect_to_tailnet_suffix">" tailnet."</string>
     <string name="welcome_to_tailscale">Welcome to Tailscale</string>
+    <string name="login_waiting">Opening login…</string>
+    <string name="login_start_failed">Couldn’t start login. Check your connection and try again.</string>
+    <string name="login_timed_out">The login page took too long to open. Check your connection and try again.</string>
+    <string name="login_browser_unavailable">Couldn’t open the login page. Install or enable a browser in this Android profile and try again.</string>
     <string name="login_to_join_your_tailnet">Log in to join your tailnet and connect your devices.</string>
     <string name="give_permissions">Set up a VPN connection so you can start using Tailscale.</string>
     <string name="keyExpiryExplainer">Reauthenticate to remain connected to Tailscale.</string>

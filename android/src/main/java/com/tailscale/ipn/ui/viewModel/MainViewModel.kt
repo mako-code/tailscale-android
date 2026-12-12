@@ -54,6 +54,12 @@ class MainViewModelFactory(private val appViewModel: AppViewModel) : ViewModelPr
 
 @OptIn(FlowPreview::class)
 class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
+  internal val browserLogin = BrowserLogin(viewModelScope)
+
+  fun startBrowserLogin() {
+    browserLogin.start { completion -> login(completionHandler = completion) }
+  }
+
   // The user readable state of the system
   val stateRes: StateFlow<Int> = MutableStateFlow(userStringRes(State.NoState, State.NoState, true))
 

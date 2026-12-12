@@ -114,6 +114,7 @@ import com.tailscale.ipn.ui.util.itemsWithDividers
 import com.tailscale.ipn.ui.util.set
 import com.tailscale.ipn.ui.viewModel.AppViewModel
 import com.tailscale.ipn.ui.viewModel.IpnViewModel.NodeState
+import com.tailscale.ipn.ui.viewModel.LoginStatus
 import com.tailscale.ipn.ui.viewModel.MainViewModel
 import com.tailscale.ipn.util.FeatureFlags
 import kotlinx.coroutines.flow.emptyFlow
@@ -254,10 +255,11 @@ fun MainView(
                 state != Ipn.State.Stopping,
                 user,
                 { viewModel.toggleVpn(desiredState = !isOn) },
-                { viewModel.login() },
+                { if (isAndroidTV()) viewModel.login() else viewModel.startBrowserLogin() },
                 loginAtUrl,
                 netmap?.SelfNode,
                 { viewModel.showVPNPermissionLauncherIfUnauthorized() },
+                loginStatus = viewModel.browserLogin.state.collectAsState().value,
             )
           }
         }
@@ -491,6 +493,7 @@ fun ConnectView(
     loginAtUrlAction: (String) -> Unit,
     selfNode: Tailcfg.Node?,
     showVPNPermissionLauncher: () -> Unit,
+    loginStatus: LoginStatus = LoginStatus.Idle,
 ) {
   LaunchedEffect(isPrepared) {
     if (!isPrepared && shouldStartAutomatically) {
@@ -608,9 +611,29 @@ fun ConnectView(
               textAlign = TextAlign.Center,
           )
           Spacer(modifier = Modifier.size(1.dp))
-          PrimaryActionButton(onClick = loginAction) {
+          val error =
+              when (loginStatus) {
+                LoginStatus.Failed -> R.string.login_start_failed
+                LoginStatus.TimedOut -> R.string.login_timed_out
+                else -> null
+              }
+          if (error != null) {
             Text(
-                text = stringResource(id = R.string.log_in),
+                text = stringResource(error),
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+            )
+          }
+          val waiting = loginStatus == LoginStatus.Waiting
+          PrimaryActionButton(onClick = loginAction, enabled = !waiting) {
+            val label =
+                when {
+                  waiting -> R.string.login_waiting
+                  error != null -> R.string.try_again
+                  else -> R.string.log_in
+                }
+            Text(
+                text = stringResource(label),
                 fontSize = MaterialTheme.typography.titleMedium.fontSize,
             )
           }

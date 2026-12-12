@@ -143,9 +143,10 @@ import com.tailscale.ipn.ui.viewModel.UserSwitcherNav
 import com.tailscale.ipn.util.ShareFileHelper
 import com.tailscale.ipn.util.TSLog
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 // Android can silently block browser launches while the activity is in the background.
@@ -155,9 +156,7 @@ internal suspend fun Lifecycle.collectBrowserLogins(
     openBrowser: (String) -> Unit,
 ) {
   repeatOnLifecycle(Lifecycle.State.RESUMED) {
-    pending.collect { url ->
-      if (url != null && pending.compareAndSet(url, null)) openBrowser(url)
-    }
+    pending.collect { url -> if (url != null && pending.compareAndSet(url, null)) openBrowser(url) }
   }
 }
 
@@ -174,6 +173,9 @@ class MainActivity : ComponentActivity() {
   companion object {
     private const val TAG = "Main Activity"
     private const val START_AT_ROOT = "startAtRoot"
+
+    // Only the latest browser handoff should bring the app back after authentication.
+    private var loginReturn: Job? = null
   }
 
   private inline fun <reified T : Any> backTo(): () -> Unit = {
@@ -597,7 +599,10 @@ class MainActivity : ComponentActivity() {
         // The QR view also reads this URL while the dialog is visible.
         Notifier.browseToURL.collect { url -> url?.let(loginQRCode::set) }
       } else {
-        lifecycle.collectBrowserLogins(Notifier.browseToURL, ::login)
+        lifecycle.collectBrowserLogins(Notifier.browseToURL) { url ->
+          viewModel.browserLogin.finish()
+          login(url)
+        }
       }
     }
     // Once we see a loginFinished event, clear the QR code which will dismiss the QR dialog.
@@ -676,28 +681,7 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun login(urlString: String) {
-    // Launch coroutine to listen for state changes. When the user completes login, relaunch
-    // MainActivity to bring the app back to focus.
-    App.get().applicationScope.launch {
-      try {
-        Notifier.state.collect { state ->
-          if (state > Ipn.State.NeedsMachineAuth) {
-            val intent =
-                Intent(applicationContext, MainActivity::class.java).apply {
-                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                  action = Intent.ACTION_MAIN
-                  addCategory(Intent.CATEGORY_LAUNCHER)
-                  putExtra(START_AT_ROOT, true)
-                }
-            startActivity(intent)
-            // Cancel coroutine once we've logged in
-            this@launch.cancel()
-          }
-        }
-      } catch (e: Exception) {
-        TSLog.e(TAG, "Login: failed to start MainActivity: $e")
-      }
-    }
+    loginReturn?.cancel()
     val url = urlString.toUri()
     try {
       val customTabsIntent = CustomTabsIntent.Builder().build()
@@ -708,9 +692,33 @@ class MainActivity : ComponentActivity() {
         val fallbackIntent = Intent(Intent.ACTION_VIEW, url)
         startActivity(fallbackIntent)
       } catch (e: Exception) {
-        TSLog.e(TAG, "Login: failed to open browser: $e")
+        TSLog.e(TAG, "Login: failed to open browser: ${e.javaClass.simpleName}")
+        AlertDialog.Builder(this)
+            .setMessage(R.string.login_browser_unavailable)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+        return
       }
     }
+
+    // Survive activity recreation without retaining the old activity.
+    val app = App.get()
+    loginReturn =
+        app.applicationScope.launch {
+          Notifier.state.first { it > Ipn.State.NeedsMachineAuth }
+          val intent =
+              Intent(app, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                putExtra(START_AT_ROOT, true)
+              }
+          try {
+            app.startActivity(intent)
+          } catch (e: Exception) {
+            TSLog.e(TAG, "Login: failed to start MainActivity: $e")
+          }
+        }
   }
 
   override fun onResume() {

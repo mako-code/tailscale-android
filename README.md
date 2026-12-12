@@ -1,4 +1,29 @@
-# Tailscale Android Client
+# Tailscale Android · Community fork
+
+This is an unofficial fork of [tailscale/tailscale-android](https://github.com/tailscale/tailscale-android).
+The first changes focus on getting from **Log in** to the browser reliably.
+
+- If Android backgrounds the app before the login link arrives, returning to the app opens it once.
+- The main login button shows progress and ignores extra taps while waiting for the link.
+- A failed request or a 30-second wait offers a retry. If Android cannot open a browser, the app explains what to check.
+
+**Build status**  This fork is for development. It still uses the upstream application ID.
+A locally signed debug APK cannot be installed alongside the official app.
+Use a test emulator to avoid disturbing an existing VPN configuration.
+The store and download links below point to upstream builds.
+
+## Login regression checks
+
+Run `make tailscale-debug GOMOBILE_TARGET=android/arm64` for an ARM64 emulator.
+This runs the Android unit tests and builds `tailscale-debug.apk`.
+
+1. With a browser installed, complete onboarding and tap **Log in**. Confirm that the sign-in page opens.
+2. Go back without signing in. The browser should stay closed until the next tap.
+3. Tap **Log in** and immediately press Home. Allow time for the link to arrive, then return to the app. The sign-in page should open once.
+4. Repeat with a slow connection. While waiting, extra taps should leave the request alone. After 30 seconds without a link, **Try again** should be available.
+
+## Upstream documentation
+
 
 https://tailscale.com
 
