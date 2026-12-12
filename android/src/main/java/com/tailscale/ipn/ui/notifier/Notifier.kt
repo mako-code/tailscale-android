@@ -63,7 +63,7 @@ object Notifier {
   val prefs: StateFlow<Ipn.Prefs?> = MutableStateFlow(null)
   val engineStatus: StateFlow<Ipn.EngineStatus?> = MutableStateFlow(null)
   val tailFSShares: StateFlow<Map<String, String>?> = MutableStateFlow(null)
-  val browseToURL: StateFlow<String?> = MutableStateFlow(null)
+  internal val browseToURL = MutableStateFlow<String?>(null)
   val loginFinished: StateFlow<String?> = MutableStateFlow(null)
   val version: StateFlow<String?> = MutableStateFlow(null)
   val health: StateFlow<Health.State?> = MutableStateFlow(null)
@@ -150,7 +150,10 @@ object Notifier {
               notify.Engine?.let(engineStatus::set)
               notify.TailFSShares?.let(tailFSShares::set)
               notify.BrowseToURL?.let(browseToURL::set)
-              notify.LoginFinished?.let { loginFinished.set(it.property) }
+              notify.LoginFinished?.let {
+                browseToURL.value = null
+                loginFinished.set(it.property)
+              }
               notify.Version?.let(version::set)
               notify.OutgoingFiles?.let(outgoingFiles::set)
               notify.FilesWaiting?.let(filesWaiting::set)

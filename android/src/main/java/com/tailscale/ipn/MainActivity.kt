@@ -49,8 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -145,6 +147,19 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+// Android can silently block browser launches while the activity is in the background.
+// Keep the latest request pending until resume, then claim it once, even across recreation.
+internal suspend fun Lifecycle.collectBrowserLogins(
+    pending: MutableStateFlow<String?>,
+    openBrowser: (String) -> Unit,
+) {
+  repeatOnLifecycle(Lifecycle.State.RESUMED) {
+    pending.collect { url ->
+      if (url != null && pending.compareAndSet(url, null)) openBrowser(url)
+    }
+  }
+}
 
 class MainActivity : ComponentActivity() {
   private lateinit var navController: NavHostController
@@ -577,16 +592,12 @@ class MainActivity : ComponentActivity() {
   }
 
   init {
-    // Watch the model's browseToURL and launch the browser when it changes or
-    // pop up a QR code to scan
     lifecycleScope.launch {
-      Notifier.browseToURL.collect { url ->
-        url?.let {
-          when (useQRCodeLogin()) {
-            false -> Dispatchers.Main.run { login(it) }
-            true -> loginQRCode.set(it)
-          }
-        }
+      if (useQRCodeLogin()) {
+        // The QR view also reads this URL while the dialog is visible.
+        Notifier.browseToURL.collect { url -> url?.let(loginQRCode::set) }
+      } else {
+        lifecycle.collectBrowserLogins(Notifier.browseToURL, ::login)
       }
     }
     // Once we see a loginFinished event, clear the QR code which will dismiss the QR dialog.
@@ -671,9 +682,6 @@ class MainActivity : ComponentActivity() {
       try {
         Notifier.state.collect { state ->
           if (state > Ipn.State.NeedsMachineAuth) {
-            // Clear URL because if MainActivity is destroyed while backgrounded, the new instance
-            // would hold the old auth URL
-            Notifier.browseToURL.set(null)
             val intent =
                 Intent(applicationContext, MainActivity::class.java).apply {
                   addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
