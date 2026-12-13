@@ -36,6 +36,8 @@ const (
 	strExitNode                 = "exit_node"
 	strFailedToSave             = "failed_to_save"
 	strGetStarted               = "getStarted"
+	strLogIn                    = "log_in"
+	strDeleteTailnet            = "delete_tailnet"
 	strLogOut                   = "log_out"
 	strLoginToJoin              = "wm_login"
 	strLogoutFailed             = "logout_failed_title"
@@ -75,6 +77,8 @@ var smokeStrings = []string{
 	strExitNode,
 	strFailedToSave,
 	strGetStarted,
+	strLogIn,
+	strDeleteTailnet,
 	strLogOut,
 	strLoginToJoin,
 	strLogoutFailed,
