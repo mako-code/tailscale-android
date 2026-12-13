@@ -31,7 +31,19 @@ The unsigned release APK is in `android/build/outputs/apk/release/`. Keep privat
 
 Run `make update-oss` only when intentionally refreshing the engine. It resolves the latest stable Tailscale module and takes the Go toolchain revision from that same tag. Review the changes to `go.mod`, `go.sum` and `go.toolchain.rev`, then run `make version` and check for `VERSION_TRACK="stable"`. Regular builds use the recorded pin. The APK check compares each packaged engine’s Go version and module checksum against the checked-out release source, so run it from the matching revision.
 
-Use a clean checkout of the reviewed commit. Prefer a Git clone over GitHub’s automatically generated source archive. The build generates `tailscale.version` from Git metadata. Run `make waymesh-release`. This builds the Go engine for ARM64, ARMv7, x86 and x86-64, runs formatting checks, JVM tests and full release lint, assembles the minified APK and checks native architecture and alignment. The `release` target is an alias. Neither target signs, uploads or creates a Git tag. A local single-ABI build cannot serve as a universal release.
+For distribution, build outside user home directories. Even with path trimming, gomobile writes the absolute module replacement directory into Go build metadata. On macOS or Linux, start from a clean checkout of the reviewed commit, then use an isolated directory for the build.
+
+```sh
+revision=$(git rev-parse HEAD)
+builddir=$(mktemp -d /tmp/waymesh.XXXXXXXX)
+git clone --no-local --no-tags . "$builddir/source"
+cd "$builddir/source"
+git checkout --detach "$revision"
+make waymesh-release
+python3 scripts/check-release-apk.py android/build/outputs/apk/release/android-release-unsigned.apk --revision "$revision" --public
+```
+
+Keep the directory until you archive the source and symbols. Prefer a Git clone over GitHub’s automatically generated source archive. The build generates `tailscale.version` from Git metadata. Run `make waymesh-release`. This builds the Go engine for ARM64, ARMv7, x86 and x86-64, runs formatting checks, JVM tests and full release lint, assembles the minified APK and checks native architecture and alignment. The `release` target is an alias. Neither target signs, uploads or creates a Git tag. A local single-ABI build cannot serve as a universal release.
 
 Keep `app.waymesh.android`. Set `waymeshVersionName` and increment `waymeshVersionCode` in [gradle.properties](../android/gradle.properties) for each release. Use multiples of ten to leave room for the TV variant. The engine revision is tracked separately in `go.mod` and `tailscale.version`. Have a second copy of the original production key and a separately recoverable password before publication.
 
@@ -42,7 +54,7 @@ apksigner sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" --v4-signing-enabled
   --out "$APK" android/build/outputs/apk/release/android-release-unsigned.apk
 apksigner verify --verbose --print-certs "$APK"
 zipalign -c -P 16 4 "$APK"
-python3 scripts/check-release-apk.py "$APK" --revision "$(git rev-parse HEAD)"
+python3 scripts/check-release-apk.py "$APK" --revision "$(git rev-parse HEAD)" --public
 shasum -a 256 "$APK"
 ```
 

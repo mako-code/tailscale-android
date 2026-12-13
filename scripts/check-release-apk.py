@@ -57,11 +57,19 @@ def verify_engine(data, path, version, digest):
         raise ValueError(f"{path} does not contain the pinned tailscale.com {version} and checksum")
 
 
-def verify(apk, revision=None):
+def verify(apk, revision=None, public=False):
+    if public and not revision:
+        raise ValueError("A public build needs --revision with the release commit")
     if revision and not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("Expected the full Git SHA of the release commit")
     version, digest = pinned_engine()
     with zipfile.ZipFile(apk) as archive:
+        # gomobile can preserve an absolute module replacement even with -trimpath.
+        if public:
+            for entry in archive.infolist():
+                data = archive.read(entry)
+                if any(prefix in data for prefix in (b"/Users/", b"/home/", b":\\Users\\")):
+                    raise ValueError(f"Home directory path in {entry.filename}. Build in a neutral checkout.")
         if "assets/debug_policies.json" in archive.namelist():
             raise ValueError("Debug policies must never be shipped")
         libs = [f for f in archive.namelist() if f.startswith("lib/") and f.endswith(".so")]
@@ -100,8 +108,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
     parser.add_argument("--revision", help="Require a clean native build of this full Git SHA")
+    parser.add_argument("--public", action="store_true", help="Reject home directory paths in distribution builds")
     args = parser.parse_args()
     try:
-        verify(args.apk, args.revision)
+        verify(args.apk, args.revision, args.public)
     except (ValueError, struct.error, zipfile.BadZipFile) as error:
         parser.error(str(error))
