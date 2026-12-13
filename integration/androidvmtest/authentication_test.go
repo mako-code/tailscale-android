@@ -46,6 +46,7 @@ func addAccount(t *testing.T, e *androidEnv, menuItem, screenText, value string,
 	text := appString(t, screenText)
 	waitForAppNode(t, e, text, withText(text))
 	typeInto(t, e.adb, waitForAppNode(t, e, "the text field", withClass(editTextClass)), value)
+	hideKeyboard(t, e.adb)
 	tap(t, e.adb, waitForAppNode(t, e, "the Add account button", withText(appString(t, strAddAccount))))
 }
 

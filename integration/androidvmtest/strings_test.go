@@ -32,8 +32,8 @@ const (
 	strCustomControlMenu        = "custom_control_menu"
 	strDNSSettings              = "dns_settings"
 	strDeleteRoute              = "delete_route"
-	strDisable                  = "disable"
-	strExitNode                 = "exit_node"
+	strDevices                  = "wm_devices"
+	strExitNode                 = "wm_exit"
 	strFailedToSave             = "failed_to_save"
 	strGetStarted               = "getStarted"
 	strLogIn                    = "log_in"
@@ -73,7 +73,7 @@ var smokeStrings = []string{
 	strCustomControlMenu,
 	strDNSSettings,
 	strDeleteRoute,
-	strDisable,
+	strDevices,
 	strExitNode,
 	strFailedToSave,
 	strGetStarted,
