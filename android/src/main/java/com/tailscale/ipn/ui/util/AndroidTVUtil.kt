@@ -13,14 +13,17 @@ import com.tailscale.ipn.UninitializedApp
 import com.tailscale.ipn.ui.util.AndroidTVUtil.isAndroidTV
 
 object AndroidTVUtil {
-  private val FEATURE_FIRETV = "amazon.hardware.fire_tv"
+  private const val FEATURE_FIRETV = "amazon.hardware.fire_tv"
 
-  fun isAndroidTV(): Boolean {
+  // Hardware features stay fixed for the lifetime of the app process.
+  private val television by lazy {
     val pm = UninitializedApp.get().packageManager
-    return (pm.hasSystemFeature(@Suppress("deprecation") PackageManager.FEATURE_TELEVISION) ||
+    (pm.hasSystemFeature(@Suppress("deprecation") PackageManager.FEATURE_TELEVISION) ||
         pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
         pm.hasSystemFeature(FEATURE_FIRETV))
   }
+
+  fun isAndroidTV(): Boolean = television
 }
 
 // Applies a letterbox effect iff we're running on Android TV to reduce the overall width

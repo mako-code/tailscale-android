@@ -30,6 +30,13 @@ public final class StopVPNWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        if (!getInputData().getBoolean(IPNReceiver.LOCAL_ACTION, false)
+                && !ExternalAutomation.allowed(getApplicationContext())) {
+            return Result.failure();
+        }
+        if (com.tailscale.ipn.mdm.MDMSettings.INSTANCE.getForceEnabled().getFlow().getValue().getValue()) {
+            return Result.failure();
+        }
         UninitializedApp.get().stopVPN();
         return Result.success();
     }

@@ -73,7 +73,7 @@ func (ops *androidFileOps) Stat(name string) (os.FileInfo, error) {
 		return nil, err
 	}
 	var fi androidFileInfo
-	if err := json.Unmarshal([]byte(infoJSON), &fi); err != nil {
+	if err := json.Unmarshal([]byte(infoJSON), &fi.data); err != nil {
 		return nil, err
 	}
 	return &fi, nil

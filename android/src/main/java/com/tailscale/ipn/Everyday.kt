@@ -1,0 +1,362 @@
+// Copyright (c) Waymesh contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+package com.tailscale.ipn
+
+import android.content.Context
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import androidx.core.content.edit
+import androidx.work.*
+import com.tailscale.ipn.ui.localapi.Client
+import com.tailscale.ipn.ui.model.Ipn
+import com.tailscale.ipn.ui.model.IpnLocal
+import com.tailscale.ipn.ui.notifier.Notifier
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+internal fun Context.toolsPrefs() = getSharedPreferences("waymesh_tools", Context.MODE_PRIVATE)
+
+internal fun accountKey(profile: IpnLocal.LoginProfile?): String? =
+    profile
+        ?.takeUnless { it.isEmpty() }
+        ?.let {
+          listOf(it.ControlURL.orEmpty(), it.ID, it.UserProfile.ID.toString()).joinToString("|")
+        }
+
+internal suspend fun activeAccount(): String? =
+    withTimeoutOrNull(5000) {
+      accountKey(awaitSingleCallback(Client(this)::currentProfile).getOrNull())
+    }
+
+internal fun validBookmark(raw: String): Boolean = runCatching {
+  val uri = URI(raw)
+  uri.scheme in setOf("https", "http") &&
+      !uri.host.isNullOrBlank() &&
+      uri.userInfo == null &&
+      uri.port != 0 &&
+      uri.port <= 65535 &&
+      raw.length <= 2048
+}
+    .getOrDefault(false)
+
+@Serializable internal data class Bookmark(val name: String, val url: String)
+
+@Serializable
+internal data class RoutePreset(
+    val name: String,
+    val exit: String,
+    val dns: Boolean,
+    val include: Boolean,
+    val packages: Set<String>,
+)
+
+@Serializable
+internal data class ToolsConfig(
+    val links: Map<String, List<Bookmark>> = emptyMap(),
+    val exits: Set<String> = emptySet(),
+    val profiles: List<RoutePreset> = emptyList(),
+    val cellular: Boolean = false,
+    val wifi: Boolean = false,
+    val exceptWifi: String = "",
+)
+
+internal enum class Event {
+  CONNECTED,
+  DISCONNECTED,
+  APPROVAL,
+  PAUSED,
+  RESUME,
+  MANUAL_STOP,
+  WIFI,
+  CELLULAR,
+  PLACE_CONNECT,
+  PLACE_STOP,
+  BLOCKED,
+  ROUTE,
+}
+
+@Serializable internal data class HistoryItem(val time: Long, val event: Event)
+
+internal fun addEvent(items: List<HistoryItem>, item: HistoryItem) = (listOf(item) + items).take(50)
+
+internal fun networkAction(
+    c: ToolsConfig,
+    cell: Boolean,
+    wifi: Boolean,
+    ssid: String?,
+    paused: Boolean,
+): Event? =
+    when {
+      paused -> null
+      cell && c.cellular -> Event.CELLULAR
+      wifi && c.wifi && (c.exceptWifi.isBlank() || c.exceptWifi != ssid) -> Event.WIFI
+      else -> null
+    }
+
+internal fun canResume(
+    expected: Long,
+    current: Long,
+    owner: String,
+    scheduled: String?,
+    state: Ipn.State,
+) =
+    expected > 0 &&
+        expected == current &&
+        owner.isNotBlank() &&
+        owner == scheduled &&
+        state == Ipn.State.Stopped
+
+internal fun allowAutomaticStart(held: Boolean, deadline: Long, expected: Long) =
+    !held && expected >= 0 && deadline == expected
+
+internal object Everyday {
+  private const val WORK = "waymesh-resume"
+  private val json = Json { ignoreUnknownKeys = true }
+  val revision = MutableStateFlow(0)
+  val lastRule = MutableStateFlow<Event?>(null)
+  val connections = MutableStateFlow(0)
+  val relayed = MutableStateFlow(0)
+  val direct = MutableStateFlow(0)
+  private val prefs
+    get() = UninitializedApp.get().toolsPrefs()
+
+  private var haveBaseline = false
+  private val changes = MutableStateFlow<android.net.Network?>(null)
+
+  @Synchronized
+  fun networkChanged(n: android.net.Network?) {
+    // Learning the initial route on process launch is not a switch. Avoid
+    // reconnecting just because a disconnected user opens Settings.
+    if (!haveBaseline && n != null) {
+      haveBaseline = true
+      return
+    }
+    changes.value = n
+  }
+
+  // Drop a pending handoff when a later explicit stop wins the race.
+  @Synchronized
+  fun cancelPendingConnection() {
+    changes.value = null
+  }
+
+  fun config(key: String): ToolsConfig = runCatching {
+    json.decodeFromString<ToolsConfig>(prefs.getString("config:$key", null) ?: "{}")
+  }
+      .getOrDefault(ToolsConfig())
+
+  @Synchronized
+  fun edit(key: String, change: (ToolsConfig) -> ToolsConfig) {
+    val next = change(config(key))
+    prefs.edit {
+      putString("config:$key", json.encodeToString(next))
+      putBoolean("rules:$key", next.cellular || next.wifi)
+    }
+    revision.update { it + 1 }
+  }
+
+  fun history() = runCatching {
+    json.decodeFromString<List<HistoryItem>>(prefs.getString("events", null) ?: "[]")
+  }
+      .getOrDefault(emptyList())
+
+  fun logging() = prefs.getBoolean("history", false)
+
+  @Synchronized
+  fun log(event: Event) {
+    if (!logging()) return
+    val items = addEvent(history(), HistoryItem(System.currentTimeMillis(), event))
+    prefs.edit { putString("events", json.encodeToString(items)) }
+    revision.update { it + 1 }
+  }
+
+  @Synchronized
+  fun historyEnabled(enabled: Boolean) {
+    prefs.edit {
+      putBoolean("history", enabled)
+      remove("events")
+    }
+    revision.update { it + 1 }
+  }
+
+  fun deadline() = prefs.getLong("resume", 0)
+
+  fun paused() = deadline() != 0L
+
+  fun pauseOwner() = prefs.getString("owner", null)
+
+  @Synchronized
+  fun clearPause(expected: Long = deadline()) {
+    if (expected == 0L || expected != deadline()) return
+    prefs.edit {
+      remove("resume")
+      remove("owner")
+    }
+    // Clear the token first. Even a worker already in flight must fail the deadline check.
+    WorkManager.getInstance(UninitializedApp.get()).cancelUniqueWork(WORK)
+    revision.update { it + 1 }
+    WaymeshWidget.refresh(UninitializedApp.get())
+  }
+
+  fun held() = prefs.getBoolean("manualStop", false)
+
+  @Synchronized
+  fun holdAutomation(hold: Boolean) {
+    cancelPendingConnection()
+    if (hold) clearPause()
+    if (held() == hold) return
+    prefs.edit { putBoolean("manualStop", hold) }
+    if (hold) log(Event.MANUAL_STOP)
+    lastRule.value = null
+    revision.update { it + 1 }
+  }
+
+  @Synchronized
+  fun schedule(context: Context, owner: String, minutes: Int) {
+    cancelPendingConnection()
+    val until = System.currentTimeMillis() + minutes * 60000L
+    val work =
+        OneTimeWorkRequestBuilder<ResumeWorker>()
+            .setInitialDelay(minutes.toLong(), TimeUnit.MINUTES)
+            .setInputData(workDataOf("until" to until))
+            .build()
+    prefs.edit {
+      putLong("resume", until)
+      putString("owner", owner)
+    }
+    WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE, work)
+    revision.update { it + 1 }
+    log(Event.PAUSED)
+  }
+
+  fun start(application: App) {
+
+    val scope = application.applicationScope
+    scope.launch {
+      var prior = false
+      combine(Notifier.state, application.getAppScopedViewModel().vpnActive) { state, active ->
+            state to active
+          }
+          .distinctUntilChanged()
+          .collect { (state, active) ->
+            val connected = state == Ipn.State.Running && active
+            if (connected && !prior) {
+              connections.update { it + 1 }
+              log(Event.CONNECTED)
+            }
+            if (prior && !connected) log(Event.DISCONNECTED)
+            if (state == Ipn.State.NeedsMachineAuth) log(Event.APPROVAL)
+            if (state == Ipn.State.NeedsLogin || state == Ipn.State.InUseOtherUser) clearPause()
+            prior = connected
+            WaymeshWidget.refresh(application)
+          }
+    }
+    scope.launch {
+      changes.collectLatest { network ->
+        if (
+            network == null ||
+                held() ||
+                paused() ||
+                prefs.all.none { it.key.startsWith("rules:") && it.value == true }
+        )
+            return@collectLatest
+        delay(1800)
+        if (Notifier.state.value != Ipn.State.Stopped) return@collectLatest
+        val owner = activeAccount() ?: return@collectLatest
+        val c = config(owner)
+        if (!c.cellular && !c.wifi) return@collectLatest
+        val caps =
+            application
+                .getSystemService(android.net.ConnectivityManager::class.java)
+                ?.getNetworkCapabilities(network) ?: return@collectLatest
+        val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        val name = if (wifi && c.exceptWifi.isNotBlank()) currentWifi(application) else null
+        val action =
+            networkAction(
+                c,
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                wifi,
+                name,
+                paused(),
+            ) ?: return@collectLatest
+        if (activeAccount() != owner) return@collectLatest
+        synchronized(this@Everyday) {
+          if (
+              held() ||
+                  config(owner) != c ||
+                  changes.value != network ||
+                  paused() ||
+                  Notifier.state.value != Ipn.State.Stopped
+          )
+              return@collectLatest
+          requestConnection(application, action)
+        }
+      }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  fun currentWifi(context: Context): String? = runCatching {
+    context.applicationContext
+        .getSystemService(android.net.wifi.WifiManager::class.java)
+        ?.connectionInfo
+        ?.ssid
+        ?.removeSurrounding("\"")
+        ?.takeUnless { it.isBlank() || it == "<unknown ssid>" }
+  }
+      .getOrNull()
+
+  @Synchronized
+  fun resumeIfCurrent(application: App, expected: Long, owner: String): Boolean {
+    if (!canResume(expected, deadline(), owner, pauseOwner(), Notifier.state.value)) return false
+    return requestConnection(application, Event.RESUME, expected)
+  }
+
+  private fun requestConnection(application: App, event: Event, expected: Long = 0): Boolean {
+    if (!allowAutomaticStart(held(), deadline(), expected)) return false
+    if (!application.isAbleToStartVPN() || VpnService.prepare(application) != null) {
+      lastRule.value = Event.BLOCKED
+      log(Event.BLOCKED)
+      return false
+    }
+    lastRule.value = event
+    log(event)
+    application.startAutomaticVPN(expected)
+    return true
+  }
+}
+
+class ResumeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+  override suspend fun doWork(): Result {
+    val expected = inputData.getLong("until", -1)
+    if (expected != Everyday.deadline()) return Result.success()
+    val app = App.get()
+    val state =
+        withTimeoutOrNull(10000) { Notifier.state.first { it != Ipn.State.NoState } }
+            ?: return retryOrStop()
+    if (expected != Everyday.deadline()) return Result.success()
+    if (state != Ipn.State.Stopped) {
+      Everyday.clearPause(expected)
+      return Result.success()
+    }
+    val account = activeAccount() ?: return retryOrStop()
+    if (expected != Everyday.deadline()) return Result.success()
+    if (account != Everyday.pauseOwner()) {
+      Everyday.clearPause(expected)
+      return Result.success()
+    }
+    if (!Everyday.resumeIfCurrent(app, expected, account)) return retryOrStop()
+    val started = withTimeoutOrNull(12000) { Notifier.state.first { it != Ipn.State.Stopped } }
+    if (started == null) return retryOrStop()
+    if (expected == Everyday.deadline()) Everyday.clearPause(expected)
+    return Result.success()
+  }
+
+  private fun retryOrStop() = if (runAttemptCount < 2) Result.retry() else Result.failure()
+}

@@ -35,10 +35,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.tailscale.ipn.R
-import com.tailscale.ipn.ui.components.ActivityIndicator
 import com.tailscale.ipn.ui.components.CheckedIndicator
 import com.tailscale.ipn.ui.dataSource.TaildropDataSource
 import com.tailscale.ipn.ui.model.Ipn
@@ -53,7 +53,7 @@ import com.tailscale.ipn.util.TSLog
 import kotlin.Boolean
 
 @Composable
-fun TaildropView(dataSource: TaildropDataSource) {
+fun TaildropView(dataSource: TaildropDataSource, preferred: String? = null) {
   val TAG = "TaildropView"
   val context = LocalContext.current
 
@@ -65,8 +65,24 @@ fun TaildropView(dataSource: TaildropDataSource) {
   val transfers by taildropViewModel.transfers.collectAsStateWithLifecycle()
   val showDialog by taildropViewModel.showDialog.collectAsStateWithLifecycle()
   val state by taildropViewModel.state.collectAsStateWithLifecycle()
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+  LaunchedEffect(lifecycle, taildropViewModel) {
+    lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+      taildropViewModel.discover()
+    }
+  }
   val recent by taildropViewModel.recentPeers.collectAsStateWithLifecycle()
   val other by taildropViewModel.otherPeers.collectAsStateWithLifecycle()
+  val failed by taildropViewModel.loadFailed.collectAsStateWithLifecycle()
+  val loading by taildropViewModel.loading.collectAsStateWithLifecycle()
+  if (state == Ipn.State.Running && (failed || loading)) {
+    if (failed)
+        androidx.compose.material3.TextButton(onClick = taildropViewModel::retryDiscovery) {
+          Text(stringResource(R.string.wm_share_error) + " " + stringResource(R.string.try_again))
+        }
+    else androidx.compose.material3.LinearProgressIndicator()
+    if (failed || (recent.isEmpty() && other.isEmpty())) return
+  }
 
   // Automatically request focus when the composable is displayed
   LaunchedEffect(Unit) {
@@ -77,18 +93,85 @@ fun TaildropView(dataSource: TaildropDataSource) {
     }
   }
 
+  val replacement = remember {
+    androidx.compose.runtime.mutableStateOf<Pair<String, String>?>(null)
+  }
+  val chooseAgain =
+      androidx.activity.compose.rememberLauncherForActivityResult(
+          androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+      ) { uri ->
+        val choice = replacement.value
+        replacement.value = null
+        if (uri != null && choice != null)
+            taildropViewModel.reselect(choice.first, choice.second, uri, context.contentResolver)
+      }
+  val chosen =
+      if (preferred == null) null else (recent + other).firstOrNull { it.StableID == preferred }
+  val retrying =
+      androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<Tailcfg.Node?>(null)
+      }
+  val target = retrying.value
+  if (target != null) {
+    val current = (recent + other).firstOrNull { it.StableID == target.StableID }
+    val failedFiles = transfers.filter {
+      it.PeerID == target.StableID && it.Finished && !it.Succeeded
+    }
+    if (current == null || failedFiles.isEmpty()) LaunchedEffect(target) { retrying.value = null }
+    else
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { retrying.value = null },
+            title = { Text(current.displayName) },
+            text = {
+              Column {
+                Hint(stringResource(R.string.tools_pick_again))
+                LazyColumn {
+                  items(failedFiles, key = { it.ID }) { file ->
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                          taildropViewModel.retryFile(current, file.ID)
+                          retrying.value = null
+                        }
+                    ) {
+                      Text(stringResource(R.string.tools_retry, file.Name))
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                          replacement.value = current.StableID to file.ID
+                          chooseAgain.launch(arrayOf("*/*"))
+                        }
+                    ) {
+                      Text(stringResource(R.string.tools_reselect))
+                    }
+                  }
+                }
+              }
+            },
+            confirmButton = {
+              androidx.compose.material3.TextButton(onClick = { retrying.value = null }) {
+                Text(stringResource(R.string.tools_done))
+              }
+            },
+        )
+  }
   TaildropScreen(
       state =
           TaildropUIState(
               running = state == Ipn.State.Running,
               requestedTransfers = requestedTransfers,
               totalSize = taildropViewModel.totalSize,
-              recent = recent,
-              other = other,
+              recent = if (chosen == null) recent else listOf(chosen),
+              other =
+                  if (chosen == null) other
+                  else (recent + other).filterNot { it.StableID == preferred },
               transfers = transfers,
           ),
       focusRequester = focusRequester,
-      onShare = taildropViewModel::share,
+      onShare = { peer ->
+        if (transfers.any { it.PeerID == peer.StableID && it.Finished && !it.Succeeded })
+            retrying.value = peer
+        else if (requestedTransfers.isNotEmpty()) taildropViewModel.share(peer)
+      },
       onToggle = taildropViewModel::startVPN,
       transferStatusForPeer = taildropViewModel::transferStatusForPeer,
       getType = context.contentResolver::getType,
@@ -108,10 +191,16 @@ private fun TrailingContentForPeer(status: TaildropViewModel.PeerTransferStatus)
             stringResource(id = R.string.taildrop_sending),
             style = MaterialTheme.typography.bodyMedium,
         )
-        ActivityIndicator(status.progress, 60)
+        val progress by
+            androidx.compose.animation.core.animateFloatAsState(
+                status.progress.toFloat(),
+                label = "Transfer progress",
+            )
+        androidx.compose.material3.CircularProgressIndicator(progress = { progress })
       }
       TransferState.SENT -> CheckedIndicator()
-      TransferState.FAILED -> Text(stringResource(id = R.string.taildrop_share_failed_short))
+      TransferState.FAILED ->
+          Text(stringResource(id = R.string.try_again), color = MaterialTheme.colorScheme.primary)
     }
   }
 }
@@ -363,7 +452,7 @@ private fun TaildropPreview() {
                 other = listOf(node2),
                 transfers = listOf(outgoingFile),
             ),
-        focusRequester = FocusRequester(),
+        focusRequester = remember { FocusRequester() },
         onShare = {},
         onToggle = {},
         transferStatusForPeer = { null },

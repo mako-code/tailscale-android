@@ -1,0 +1,152 @@
+// Copyright (c) Waymesh contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+package com.tailscale.ipn.ui.viewModel
+
+import com.tailscale.ipn.ui.model.Ipn
+import com.tailscale.ipn.ui.model.Netmap
+import com.tailscale.ipn.ui.model.Tailcfg
+import com.tailscale.ipn.ui.util.PeerSet
+import com.tailscale.ipn.ui.util.flag
+import com.tailscale.ipn.ui.util.withPinnedSection
+import com.tailscale.ipn.ui.viewModel.IpnViewModel.NodeState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+class DeviceListUpdatesTest {
+  private val self = Tailcfg.Node(ID = 1, StableID = "self")
+  private val peer = Tailcfg.Node(ID = 2, StableID = "peer", Name = "server", Online = true)
+  private val initial = Netmap.NetworkMap(self, listOf(peer), "test", emptyMap(), false)
+
+  @Test
+  fun homeFiltersKeepPinOrderAndExcludeThisPhoneWithoutChangingTvGroups() {
+    val offline = peer.copy(StableID = "offline", Online = false)
+    val unknown = peer.copy(StableID = "unknown", Online = null)
+    val groups =
+        listOf(PeerSet(1, null, listOf(self, peer, unknown, offline)))
+            .withPinnedSection(listOf("self", "offline", "missing", "peer"))
+    val devices = HomeDevices(self.StableID, groups)
+    assertEquals(listOf(offline, peer, unknown), devices.all)
+    assertEquals(listOf(peer), devices.online)
+    assertEquals(setOf("offline", "peer"), devices.pinned)
+    assertEquals(self, devices.groups.first().nodes.first())
+  }
+
+  @Test
+  fun homeSnapshotDoesNotReuseRowsWhenTheSameNetworkChangesIdentity() {
+    val groups = listOf(PeerSet(1, null, listOf(self, peer)))
+    val original = HomeDevices(self.StableID, groups)
+    val changed = HomeDevices(peer.StableID, groups)
+    assertNotEquals(original, changed)
+    assertEquals(listOf(self), changed.all)
+    assertEquals(listOf(peer), original.all)
+    assertTrue(HomeDevices(null, emptyList()).all.isEmpty())
+  }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun logoutClearsRowsBeforeTheNextProfileEvenIfTheBusRetainsItsSnapshot() = runTest {
+    val state = MutableStateFlow(Ipn.State.Running)
+    val map = MutableStateFlow<Netmap.NetworkMap?>(initial)
+    val rows = mutableListOf<Netmap.NetworkMap?>()
+    backgroundScope.launch { state.runningNetworkMap(map).deviceListUpdates().toList(rows) }
+    runCurrent()
+    assertEquals(listOf(initial), rows)
+    state.value = Ipn.State.NeedsLogin
+    runCurrent()
+    assertEquals(listOf(initial, null), rows)
+    assertEquals(0, map.subscriptionCount.value)
+    val other = initial.copy(SelfNode = self.copy(StableID = "another"), Peers = emptyList())
+    map.value = other
+    state.value = Ipn.State.Starting
+    runCurrent()
+    assertEquals(listOf(initial, null), rows)
+    state.value = Ipn.State.Running
+    runCurrent()
+    assertEquals(listOf(initial, null, other), rows)
+  }
+
+  @Test
+  fun transportUpdatesSkipSortingAndNextMeaningfulUpdateRetainsLatestPeer() = runTest {
+    val moved = peer.copy(Endpoints = listOf("192.0.2.1:2345"))
+    val remote = initial.copy(Peers = listOf(moved))
+    val local = remote.copy(SelfNode = self.copy(LastSeen = "2026-03-01T10:00:00Z"))
+    val offline = local.copy(Peers = listOf(moved.copy(Online = false)))
+    val input = listOf(null, initial, remote, local, offline, null)
+    val results = input.asFlow().deviceListUpdates().toList()
+    assertEquals(listOf(null, initial, offline, null), results)
+    assertSame(offline, results[2])
+    assertNull(initial.Peers!!.single().Endpoints)
+  }
+
+  @Test
+  fun transportChangeNeverMasksIdentityAccessOrDisplayChanges() = runTest {
+    val moved = peer.copy(LastSeen = "2026-03-01T10:00:00Z")
+    val changes =
+        listOf(
+            initial.copy(SelfNode = self.copy(StableID = "new")),
+            initial.copy(SelfNode = self.copy(KeyExpiry = "2026-04-10T12:00:00Z")),
+            initial.copy(Peers = listOf(moved.copy(Key = "rotated"))),
+            initial.copy(Peers = listOf(moved.copy(CapMap = mapOf("test" to null)))),
+            initial.copy(Peers = listOf(moved.copy(Addresses = listOf("192.0.2.2")))),
+            initial.copy(Peers = listOf(moved.copy(ComputedName = "new-name"))),
+            initial.copy(Peers = emptyList()),
+            initial.copy(UserProfiles = mapOf("1" to Tailcfg.UserProfile(ID = 1))),
+            initial.copy(Domain = "other"),
+        )
+    for (change in changes) {
+      val pair = listOf(initial, change)
+      assertEquals(pair, pair.asFlow().deviceListUpdates().toList())
+    }
+  }
+
+  @Test
+  fun exitLabelsAndStateFollowActivePriorManagedAndMissingPeers() {
+    val active = Ipn.Prefs(ExitNodeID = peer.StableID)
+    val prior = Ipn.Prefs(InternalExitNodePrior = peer.StableID)
+    val offline = initial.copy(Peers = listOf(peer.copy(Online = false)))
+    assertEquals(
+        ExitStatus(NodeState.ACTIVE_AND_RUNNING, "server"),
+        resolveExitStatus(active, initial, false),
+    )
+    assertEquals(ExitStatus(NodeState.ACTIVE_NOT_RUNNING), resolveExitStatus(prior, initial, false))
+    assertEquals(NodeState.OFFLINE_ENABLED, resolveExitStatus(active, offline, false).state)
+    assertEquals(NodeState.OFFLINE_DISABLED, resolveExitStatus(prior, offline, false).state)
+    assertEquals(NodeState.OFFLINE_MDM, resolveExitStatus(active, offline, true).state)
+    assertEquals(ExitStatus(NodeState.NONE), resolveExitStatus(active, null, false))
+    val advertising = Ipn.Prefs(AdvertiseRoutes = listOf("0.0.0.0/0", "::/0"))
+    assertEquals(
+        ExitStatus(NodeState.RUNNING_AS_EXIT_NODE),
+        resolveExitStatus(advertising, initial, false),
+    )
+  }
+
+  @Test
+  fun deviceActionsComeFromTheSameMapAsTheSelectedPeer() {
+    val mine = initial.selectionFor(peer.StableID)!!
+    assertTrue(mine.sameOwner)
+    assertFalse(mine.isSelf)
+    assertTrue(initial.selectionFor(self.StableID)!!.isSelf)
+    val switched = initial.copy(SelfNode = self.copy(User = 123))
+    assertFalse(switched.selectionFor(peer.StableID)!!.sameOwner)
+    assertNull(switched.copy(Peers = emptyList()).selectionFor(peer.StableID))
+    assertNull(null.selectionFor(peer.StableID))
+  }
+
+  @Test
+  fun missingOrMalformedCountryCodeCannotBreakExitLabels() {
+    assertEquals("🇩🇪", "de".flag())
+    assertEquals("🇨🇭", "CH".flag())
+    for (code in listOf("", "A", "123", "A1", "ß", "🇺🇸")) assertEquals("🌐", code.flag())
+    val location = Tailcfg.Location(Country = "Sweden", CountryCode = "", City = "Malmö")
+    val gateway = peer.copy(Hostinfo = Tailcfg.Hostinfo(Location = location))
+    assertEquals("🌐 Sweden: Malmö", gateway.exitNodeName)
+  }
+}

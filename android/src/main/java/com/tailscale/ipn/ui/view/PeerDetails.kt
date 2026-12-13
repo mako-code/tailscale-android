@@ -10,17 +10,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -37,12 +39,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tailscale.ipn.R
-import com.tailscale.ipn.ui.components.Header
+import com.tailscale.ipn.ui.components.SettingsPage
+import com.tailscale.ipn.ui.components.deviceIcon
 import com.tailscale.ipn.ui.dataSource.PeerDetailsDataSource
-import com.tailscale.ipn.ui.model.Netmap
 import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.theme.AppTheme
-import com.tailscale.ipn.ui.theme.listItem
+import com.tailscale.ipn.ui.theme.off
+import com.tailscale.ipn.ui.theme.on
 import com.tailscale.ipn.ui.theme.short
 import com.tailscale.ipn.ui.util.AndroidTVUtil.isAndroidTV
 import com.tailscale.ipn.ui.util.Lists
@@ -60,28 +63,40 @@ fun PeerDetailsView(
     pingViewModel: PingViewModel = viewModel(),
 ) {
   val factory =
-      remember(dataSource) { PeerDetailsViewModelFactory(nodeId, pingViewModel, dataSource) }
+      remember(nodeId, pingViewModel, dataSource) {
+        PeerDetailsViewModelFactory(nodeId, pingViewModel, dataSource)
+      }
   val peerDetailsViewModel: PeerDetailsViewModel = viewModel(factory = factory)
 
   val isPinging by peerDetailsViewModel.isPinging.collectAsStateWithLifecycle()
   val favorites by peerDetailsViewModel.favorites.collectAsStateWithLifecycle()
   val isWriting by peerDetailsViewModel.isWritingFavorites.collectAsStateWithLifecycle()
-  val netmap by peerDetailsViewModel.netmap.collectAsStateWithLifecycle()
-  val node by peerDetailsViewModel.node.collectAsStateWithLifecycle()
+  val selected by peerDetailsViewModel.selection.collectAsStateWithLifecycle()
+  val current = selected
+  if (current == null) {
+    Column(Modifier.padding(24.dp)) {
+      Text(stringResource(R.string.wm_unavailable))
+      androidx.compose.material3.TextButton(onClick = onNavigateBack) {
+        Text(stringResource(R.string.back))
+      }
+    }
+    return
+  }
 
-  val currentNetmap = netmap ?: return
-  val currentNode = node ?: return
-
-  val isPinned = favorites?.isFavoriteDevice(currentNode.StableID) == true
+  val isPinned = favorites?.isFavoriteDevice(current.node.StableID) == true
+  val state =
+      remember(current, isWriting, isPinned) {
+        PeerDetailsUIState(
+            node = current.node,
+            isSelf = current.isSelf,
+            sameOwner = current.sameOwner,
+            isWriting = isWriting,
+            isPinned = isPinned,
+        )
+      }
 
   PeerDetailsScreen(
-      state =
-          PeerDetailsUIState(
-              node = currentNode,
-              netmap = currentNetmap,
-              isWriting = isWriting,
-              isPinned = isPinned,
-          ),
+      state = state,
       startPing = { peerDetailsViewModel.startPing() },
       togglePin = { peerDetailsViewModel.togglePin() },
       onBack = onNavigateBack,
@@ -113,35 +128,44 @@ private fun AddressRow(address: String, type: String, isTv: Boolean) {
         Modifier.clickable { localClipboardManager.setText(AnnotatedString(address)) }
       }
 
-  ListItem(
-      modifier = modifier,
-      colors = MaterialTheme.colorScheme.listItem,
-      headlineContent = { Text(text = address) },
-      supportingContent = { Text(text = type) },
-      trailingContent = {
-        // TODO: there is some overlap with other uses of clipboard, DRY
-        if (!isTv) {
-          Icon(painter = painterResource(id = R.drawable.clipboard), null)
-        }
-      },
-  )
+  ValueRow(address, type, modifier, copy = !isTv)
 }
 
 @Composable
-private fun ValueRow(title: String, value: String) {
-  ListItem(
-      colors = MaterialTheme.colorScheme.listItem,
-      headlineContent = { Text(text = title) },
-      supportingContent = { Text(text = value) },
-  )
+private fun ValueRow(
+    title: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    copy: Boolean = false,
+) {
+  val colors = MaterialTheme.colorScheme
+  Row(
+      modifier
+          .fillMaxWidth()
+          .background(colors.surface)
+          .heightIn(min = 72.dp)
+          .padding(horizontal = 16.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(16.dp),
+  ) {
+    Column(Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+      Text(value, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+    }
+    if (copy) Icon(painterResource(R.drawable.clipboard), null, tint = colors.onSurfaceVariant)
+  }
 }
 
 private data class PeerDetailsUIState(
     val node: Tailcfg.Node,
-    val netmap: Netmap.NetworkMap,
+    val isSelf: Boolean,
+    val sameOwner: Boolean,
     val isWriting: Boolean,
     val isPinned: Boolean,
-)
+) {
+  val connected = isSelf || node.Online == true
+  val connectionLabel = if (connected) R.string.connected else R.string.not_connected
+}
 
 @Composable
 private fun PeerDetailsScreen(
@@ -151,75 +175,142 @@ private fun PeerDetailsScreen(
     onBack: () -> Unit,
     isTv: Boolean,
 ) {
-  Scaffold(
-      topBar = {
-        Header(
-            title = {
-              Column {
-                Text(
-                    text = state.node.displayName,
-                    style = MaterialTheme.typography.titleMedium.short,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Box(
-                      modifier =
-                          Modifier.size(8.dp)
-                              .background(
-                                  color = state.node.connectedColor(state.netmap),
-                                  shape = RoundedCornerShape(percent = 50),
-                              )
-                  )
+  // Keep parsing and key-expiry formatting out of the lazy list builder. A
+  // provider can supply duplicate prefixes that normalize to the same address.
+  val addresses =
+      remember(state.node.nameWithoutTrailingDot, state.node.Addresses) {
+        state.node.displayAddresses.distinctBy { it.address }
+      }
+  val details = remember(state.node.Hostinfo.OS, state.node.KeyExpiry) { state.node.info }
+  SettingsPage(
+      R.string.wm_details,
+      onBack,
+      isTv = isTv,
+      tvTitle = {
+        Column {
+          Text(
+              text = state.node.displayName,
+              style = MaterialTheme.typography.titleMedium.short,
+              color = MaterialTheme.colorScheme.onSurface,
+          )
+          Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+                modifier =
+                    Modifier.size(8.dp)
+                        .background(
+                            color =
+                                if (state.connected) MaterialTheme.colorScheme.on
+                                else MaterialTheme.colorScheme.off,
+                            shape = RoundedCornerShape(percent = 50),
+                        )
+            )
 
-                  Text(
-                      text = stringResource(id = state.node.connectedStrRes(state.netmap)),
-                      style = MaterialTheme.typography.bodyMedium.short,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-              }
-            },
-            isTv = isTv,
-            actions = {
-              IconButton(onClick = startPing) {
-                Icon(
-                    painter = painterResource(R.drawable.sensors_24),
-                    contentDescription = "Ping device",
-                )
-              }
-
-              IconButton(enabled = !state.isWriting, onClick = togglePin) {
-                Icon(
-                    painterResource(if (state.isPinned) R.drawable.unpin_24 else R.drawable.pin_24),
-                    contentDescription =
-                        stringResource(
-                            if (state.isPinned) R.string.unpin_device else R.string.pin_device
-                        ),
-                )
-              }
-            },
-            onBack = onBack,
-        )
+            Text(
+                text = stringResource(id = state.connectionLabel),
+                style = MaterialTheme.typography.bodyMedium.short,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
       },
-  ) { innerPadding ->
-    LazyColumn(
-        modifier = Modifier.padding(innerPadding),
-    ) {
-      item(key = "tailscaleAddresses") {
-        Lists.MutedHeader(stringResource(R.string.tailscale_addresses))
+      actions = {
+        if (isTv)
+            IconButton(onClick = startPing) {
+              Icon(
+                  painter = painterResource(R.drawable.sensors_24),
+                  contentDescription = "Ping device",
+              )
+            }
+
+        IconButton(enabled = !state.isWriting, onClick = togglePin) {
+          Icon(
+              painterResource(if (state.isPinned) R.drawable.unpin_24 else R.drawable.pin_24),
+              contentDescription =
+                  stringResource(
+                      if (state.isPinned) R.string.unpin_device else R.string.pin_device
+                  ),
+          )
+        }
+      },
+  ) {
+    val body = Modifier.padding(horizontal = if (isTv) 0.dp else 16.dp)
+    val heading: @Composable () -> Unit = {
+      if (!isTv) {
+        val node = state.node
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+          com.tailscale.ipn.ui.components.NetworkHero(
+              node.deviceIcon(),
+              deviceId = node.StableID,
+          )
+          Text(node.displayName, style = MaterialTheme.typography.headlineSmall)
+          Text(
+              listOfNotNull(
+                      stringResource(state.connectionLabel),
+                      node.Hostinfo.OS,
+                  )
+                  .joinToString("  ·  "),
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (!state.isSelf) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              androidx.compose.material3.FilledTonalButton(
+                  onClick = startPing,
+                  modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+              ) {
+                Icon(painterResource(R.drawable.wm_pulse), null, Modifier.size(20.dp))
+                Text(stringResource(R.string.wm_ping), Modifier.padding(start = 8.dp))
+              }
+              if (state.sameOwner)
+                  SendFilesButton(Modifier.weight(1f), node.StableID, node.Online == true)
+            }
+          }
+        }
       }
-
-      itemsWithDividers(state.node.displayAddresses, key = { it.address }) { display ->
-        AddressRow(address = display.address, type = display.typeString, isTv = isTv)
+      if (!isTv) SettingsGroup(inset = false, spaced = true) { DeviceBookmarks(state.node) }
+      Lists.MutedHeader(stringResource(R.string.tailscale_addresses))
+    }
+    val infoRows: @Composable () -> Unit = {
+      Lists.SectionDivider()
+      SettingsGroup(inset = false) {
+        details.forEachIndexed { index, info ->
+          if (index > 0) Lists.ItemDivider()
+          ValueRow(title = stringResource(id = info.titleRes), value = info.value.getString())
+        }
       }
+    }
 
-      item(key = "infoDivider") { Lists.SectionDivider() }
-
-      itemsWithDividers(state.node.info, key = { "info_${it.titleRes}" }) { info ->
-        ValueRow(title = stringResource(id = info.titleRes), value = info.value.getString())
+    // The usual DNS name and two IPs fit on one page. Avoid subcomposing
+    // each row during transition layout, but bound work for longer lists.
+    if (!isTv && addresses.size <= 3) {
+      Column(body.verticalScroll(rememberScrollState())) {
+        heading()
+        SettingsGroup(inset = false) {
+          addresses.forEachIndexed { index, display ->
+            if (index > 0) Lists.ItemDivider()
+            AddressRow(display.address, display.typeString, isTv = false)
+          }
+        }
+        infoRows()
+      }
+    } else {
+      LazyColumn(body) {
+        item("heading") { heading() }
+        itemsWithDividers(
+            addresses,
+            key = { "address_${it.address}" },
+            contentType = { "address" },
+        ) { display ->
+          SettingsGroup(inset = false, spaced = true) {
+            AddressRow(display.address, display.typeString, isTv)
+          }
+        }
+        item("info") { infoRows() }
       }
     }
   }
@@ -239,13 +330,8 @@ private fun PeerDetailsPreview() {
                         Hostinfo = Tailcfg.Hostinfo(OS = "Android"),
                         Name = "node.taiilscale.ts.net",
                     ),
-                netmap =
-                    Netmap.NetworkMap(
-                        SelfNode = Tailcfg.Node(),
-                        Domain = "tailscale.com",
-                        TKAEnabled = false,
-                        UserProfiles = emptyMap(),
-                    ),
+                isSelf = false,
+                sameOwner = true,
                 isWriting = false,
                 isPinned = true,
             ),

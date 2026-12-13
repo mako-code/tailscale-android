@@ -7,84 +7,56 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tailscale.ipn.App
 import com.tailscale.ipn.mdm.MDMSettings
-import com.tailscale.ipn.mdm.SettingState
 import com.tailscale.ipn.ui.util.InstalledApp
 import com.tailscale.ipn.ui.util.InstalledAppsManager
-import com.tailscale.ipn.ui.util.set
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.withContext
+
+internal data class AppRules(val include: Boolean, val packages: Set<String>) {
+  fun changeMode() = AppRules(!include, emptySet())
+
+  fun toggle(name: String) =
+      copy(packages = if (name in packages) packages - name else packages + name)
+
+  val valid
+    get() = !include || packages.isNotEmpty()
+}
 
 class SplitTunnelAppPickerViewModel : ViewModel() {
-  val installedAppsManager = InstalledAppsManager(packageManager = App.get().packageManager)
-
-  val installedApps: StateFlow<List<InstalledApp>> = flow {
-    emit(installedAppsManager.fetchInstalledApps())
-    initSelectedPackageNames()
+  private val app = App.get()
+  val installedAppsManager = InstalledAppsManager(app.packageManager)
+  val locked = app.builtInDisallowedPackageNames.toSet()
+  private val initial =
+      AppRules(app.allowSelectedPackages(), app.selectedPackageNames().toSet() - locked)
+  private val draft = MutableStateFlow(initial)
+  internal val rules = draft.asStateFlow()
+  val installedApps: StateFlow<List<InstalledApp>?> = flow {
+    emit(withContext(Dispatchers.IO) { installedAppsManager.fetchInstalledApps() })
   }
-      .flowOn(Dispatchers.IO)
-      .stateIn(
-          scope = viewModelScope,
-          started = SharingStarted.WhileSubscribed(5000),
-          initialValue = listOf(),
-      )
-  val selectedPackageNames: StateFlow<List<String>> = MutableStateFlow(listOf())
+      .stateIn(viewModelScope, SharingStarted.Lazily, null)
+  val mdmExcludedPackages = MDMSettings.excludedPackages.flow
+  val mdmIncludedPackages = MDMSettings.includedPackages.flow
 
-  val allowSelected: StateFlow<Boolean> = MutableStateFlow(App.get().allowSelectedPackages())
-  val showHeaderMenu: StateFlow<Boolean> = MutableStateFlow(false)
-  val showSwitchDialog: StateFlow<Boolean> = MutableStateFlow(false)
+  fun changeMode() {
+    draft.update { it.changeMode() }
+  }
 
-  val mdmExcludedPackages: StateFlow<SettingState<String?>> = MDMSettings.excludedPackages.flow
-  val mdmIncludedPackages: StateFlow<SettingState<String?>> = MDMSettings.includedPackages.flow
+  fun toggle(name: String) {
+    if (name !in locked) draft.update { it.toggle(name) }
+  }
 
-  private var saveJob: Job? = null
+  internal fun changed(rules: AppRules) = rules != initial
 
-  private fun initSelectedPackageNames() {
-    allowSelected.set(App.get().allowSelectedPackages())
-    selectedPackageNames.set(
-        App.get()
-            .selectedPackageNames()
-            .let {
-              if (!allowSelected.value) {
-                it.union(App.get().builtInDisallowedPackageNames)
-              } else {
-                it
-              }
-            }
-            .intersect(installedApps.value.map { it.packageName }.toSet())
-            .toList()
+  fun save() {
+    val final = draft.value
+    if (
+        !changed(final) ||
+            !final.valid ||
+            !mdmExcludedPackages.value.value.isNullOrEmpty() ||
+            !mdmIncludedPackages.value.value.isNullOrEmpty()
     )
-  }
-
-  fun performSelectionSwitch() {
-    App.get().switchUserSelectedPackages()
-    initSelectedPackageNames()
-  }
-
-  fun select(packageName: String) {
-    if (selectedPackageNames.value.contains(packageName)) return
-
-    selectedPackageNames.set(selectedPackageNames.value + packageName)
-    debounceSave()
-  }
-
-  fun deselect(packageName: String) {
-    selectedPackageNames.set(selectedPackageNames.value - packageName)
-    debounceSave()
-  }
-
-  private fun debounceSave() {
-    saveJob?.cancel()
-    saveJob = viewModelScope.launch {
-      delay(500) // Wait to batch multiple rapid updates
-      App.get().updateUserSelectedPackages(selectedPackageNames.value)
-    }
+        return
+    app.updateUserSelectedPackages(final.packages, final.include)
   }
 }

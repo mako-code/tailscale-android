@@ -4,6 +4,7 @@
 package com.tailscale.ipn.util
 
 import android.content.Context
+import androidx.core.content.edit
 import com.tailscale.ipn.ui.model.Tailcfg
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -21,6 +22,7 @@ object TaildropUsageTracker {
   fun getLastUsed(context: Context, userID: Long, stableID: String): Long? =
       loadAll(context)[userID.toString()]?.get(stableID)
 
+  @Synchronized
   fun updateLastUsed(context: Context, userID: Long, stableID: String) {
     val all = loadAll(context).toMutableMap()
     val byStable = (all[userID.toString()] ?: emptyMap()).toMutableMap()
@@ -74,7 +76,7 @@ object TaildropUsageTracker {
   }
 
   private fun saveAll(context: Context, data: Map<String, Map<String, Long>>) {
-    prefs(context).edit().putString(KEY, Json.encodeToString(serializer, data)).apply()
+    prefs(context).edit { putString(KEY, Json.encodeToString(serializer, data)) }
   }
 
   private fun prefs(context: Context) =

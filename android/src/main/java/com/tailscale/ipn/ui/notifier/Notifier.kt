@@ -20,9 +20,12 @@ import com.tailscale.ipn.util.PendingInlineShare
 import com.tailscale.ipn.util.TSLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -35,8 +38,110 @@ internal fun Notify.hasNetworkMapChanges(): Boolean =
     InitialStatus != null ||
         SelfChange != null ||
         !PeersChanged.isNullOrEmpty() ||
+        !PeerChangedPatch.isNullOrEmpty() ||
         !PeersRemoved.isNullOrEmpty() ||
         !UserProfiles.isNullOrEmpty()
+
+// Keep the original list when a DERP-only, redundant or stale update
+// arrives. Copy at most one list per batch and just the nodes that changed.
+internal fun applyPeerPatches(
+    peers: List<Tailcfg.Node>,
+    patches: List<Ipn.PeerPatch>,
+): List<Tailcfg.Node> {
+  if (
+      peers.isEmpty() ||
+          patches.none {
+            it.Online != null ||
+                it.LastSeen != null ||
+                it.Endpoints != null ||
+                it.Key != null ||
+                it.KeyExpiry != null ||
+                it.CapMap != null
+          }
+  )
+      return peers
+  val single = patches.singleOrNull()
+  // Normally the bus sends a single merged patch per ID. When it sends
+  // several, the last explicit value wins independently for each field.
+  val byID =
+      if (single != null) null
+      else
+          patches
+              .groupingBy { it.NodeID }
+              .reduce { _, old, new ->
+                new.copy(
+                    Online = new.Online ?: old.Online,
+                    LastSeen = new.LastSeen ?: old.LastSeen,
+                    Endpoints = new.Endpoints ?: old.Endpoints,
+                    Key = new.Key ?: old.Key,
+                    KeyExpiry = new.KeyExpiry ?: old.KeyExpiry,
+                    CapMap = new.CapMap ?: old.CapMap,
+                )
+              }
+  var changed: MutableList<Tailcfg.Node>? = null
+  for ((index, peer) in peers.withIndex()) {
+    val patch = single?.takeIf { it.NodeID == peer.ID } ?: byID?.get(peer.ID) ?: continue
+    val online = patch.Online ?: peer.Online
+    val lastSeen = patch.LastSeen ?: peer.LastSeen
+    val endpoints = patch.Endpoints ?: peer.Endpoints
+    val key = patch.Key ?: peer.Key
+    val expiry = patch.KeyExpiry ?: peer.KeyExpiry
+    val caps = patch.CapMap ?: peer.CapMap
+    // The deprecated list may still contain capabilities removed by a new map.
+    val legacy =
+        if (patch.CapMap == null || peer.Capabilities == null) peer.Capabilities
+        else peer.Capabilities?.filter { it in patch.CapMap }
+    if (
+        peer.Online != online ||
+            peer.LastSeen != lastSeen ||
+            peer.Endpoints != endpoints ||
+            peer.Key != key ||
+            peer.KeyExpiry != expiry ||
+            peer.CapMap != caps ||
+            peer.Capabilities != legacy
+    ) {
+      if (changed == null) changed = peers.toMutableList()
+      changed[index] =
+          peer.copy(
+              Online = online,
+              LastSeen = lastSeen,
+              Endpoints = endpoints,
+              Key = key,
+              KeyExpiry = expiry,
+              CapMap = caps,
+              Capabilities = legacy,
+          )
+    }
+    if (single != null) break
+  }
+  return changed ?: peers
+}
+
+// Maps are already unique. Index only the delta, then copy surviving peers once.
+// A replacement can change its numeric ID while keeping the same stable ID.
+// Never throw away the rest of the notification when this happens.
+internal fun mergeDeviceUpdates(
+    self: Tailcfg.Node,
+    previous: List<Tailcfg.Node>,
+    changes: List<Tailcfg.Node>,
+): List<Tailcfg.Node> {
+  val byId = mutableMapOf<NodeID, Tailcfg.Node>()
+  val byStable = mutableMapOf<StableNodeID, NodeID>()
+  for (node in changes) {
+    if (node.ID == self.ID || node.StableID == self.StableID || node.StableID.isBlank()) continue
+    byId.remove(node.ID)?.let { byStable.remove(it.StableID) }
+    byStable.put(node.StableID, node.ID)?.let { byId.remove(it) }
+    byId[node.ID] = node
+  }
+  if (previous.isEmpty()) return byId.values.toList()
+  return buildList(previous.size) {
+    for (old in previous) {
+      val replacement = byId.remove(old.ID)
+      if (replacement != null) add(replacement) else if (old.StableID !in byStable) add(old)
+    }
+    addAll(byId.values)
+  }
+}
 
 data class SelfNodeUpdate(
     val revision: Long,
@@ -64,7 +169,6 @@ object Notifier {
   val engineStatus: StateFlow<Ipn.EngineStatus?> = MutableStateFlow(null)
   val tailFSShares: StateFlow<Map<String, String>?> = MutableStateFlow(null)
   internal val browseToURL = MutableStateFlow<String?>(null)
-  val loginFinished: StateFlow<String?> = MutableStateFlow(null)
   val version: StateFlow<String?> = MutableStateFlow(null)
   val health: StateFlow<Health.State?> = MutableStateFlow(null)
 
@@ -77,29 +181,37 @@ object Notifier {
   // in the background before the user acts on a share that couldn't be surfaced as a
   // notification because POST_NOTIFICATIONS was denied.
   private val _inlineShareInbox = MutableStateFlow(InlineShareInboxStore.load())
+  private val inboxLock = Any()
   val inlineShareInbox: StateFlow<List<PendingInlineShare>> = _inlineShareInbox
 
   private val _selfNodeUpdate = MutableStateFlow<SelfNodeUpdate?>(null)
   val selfNodeUpdate: StateFlow<SelfNodeUpdate?> = _selfNodeUpdate
 
-  fun appendInlineShare(p: PendingInlineShare) {
-    _inlineShareInbox.update { it + p }
-    InlineShareInboxStore.save(_inlineShareInbox.value)
-  }
+  fun appendInlineShare(p: PendingInlineShare) = editInbox { it + p }
 
-  fun removeInlineShare(id: String) {
-    _inlineShareInbox.update { list -> list.filterNot { it.id == id } }
-    InlineShareInboxStore.save(_inlineShareInbox.value)
+  fun removeInlineShare(id: String) = editInbox { list -> list.filterNot { it.id == id } }
+
+  // Receiver and UI actions may race incoming files. Persist in the same order
+  // as publication, without holding the network map's lock during encryption.
+  private inline fun editInbox(edit: (List<PendingInlineShare>) -> List<PendingInlineShare>) {
+    synchronized(inboxLock) {
+      val previous = _inlineShareInbox.value
+      val next = edit(previous)
+      if (next == previous) return
+      InlineShareInboxStore.save(next)
+      _inlineShareInbox.value = next
+    }
   }
 
   private val userProfiles = mutableMapOf<String, Tailcfg.UserProfile>()
 
   private lateinit var app: libtailscale.Application
-  private var manager: libtailscale.NotificationManager? = null
+  private var watchJob: Job? = null
 
   @Synchronized
   @JvmStatic
   fun setApp(newApp: libtailscale.Application) {
+    if (::app.isInitialized && app !== newApp) stop()
     app = newApp
   }
 
@@ -110,73 +222,86 @@ object Notifier {
     if (!::app.isInitialized) {
       App.get()
     }
-    scope.launch(Dispatchers.IO) {
-      val mask =
-          NotifyWatchOpt.Prefs.value or
-              NotifyWatchOpt.InitialState.value or
-              NotifyWatchOpt.PeerChanges.value or
-              NotifyWatchOpt.NoNetmap.value or
-              NotifyWatchOpt.InitialStatus.value or
-              NotifyWatchOpt.InitialHealthState.value or
-              NotifyWatchOpt.SuspendWhenBehind.value
-      manager =
-          app.watchNotifications(mask.toLong()) { notification ->
-            runCatching {
-              val notify = decoder.decodeFromStream<Notify>(notification.inputStream())
-              notify.State?.let { state.set(Ipn.State.fromInt(it)) }
-              if (BuildConfig.DEBUG) {
-                notify.InitialStatus?.let {
-                  TSLog.d(
-                      TAG,
-                      "received initial status: peers=${it.Peer?.size ?: 0}, users=${it.User?.size ?: 0}",
-                  )
-                }
-                val peersChanged = notify.PeersChanged?.size ?: 0
-                val peersRemoved = notify.PeersRemoved?.size ?: 0
-                val users = notify.UserProfiles?.size ?: 0
-                if (
-                    notify.SelfChange != null || peersChanged > 0 || peersRemoved > 0 || users > 0
-                ) {
-                  TSLog.d(
-                      TAG,
-                      "received bus update: self=${notify.SelfChange != null}, peersChanged=$peersChanged, peersRemoved=$peersRemoved, users=$users",
-                  )
-                }
-              }
-              updateNetworkMap(notify)
-              _selfNodeUpdate.update { previous -> notify.nextSelfNodeUpdate(previous) }
+    if (watchJob?.isActive == true) return
+    val backend = app
+    watchJob =
+        scope.launch(Dispatchers.IO) {
+          val mask =
+              NotifyWatchOpt.Prefs.value or
+                  NotifyWatchOpt.InitialState.value or
+                  NotifyWatchOpt.PeerChanges.value or
+                  NotifyWatchOpt.PeerPatches.value or
+                  NotifyWatchOpt.NoNetmap.value or
+                  NotifyWatchOpt.InitialStatus.value or
+                  NotifyWatchOpt.InitialHealthState.value or
+                  NotifyWatchOpt.SuspendWhenBehind.value
+          val manager =
+              backend.watchNotifications(mask.toLong()) { notification ->
+                if (!isActive) return@watchNotifications
+                runCatching {
+                  val notify = decoder.decodeFromStream<Notify>(notification.inputStream())
+                  notify.State?.let { state.set(Ipn.State.fromInt(it)) }
+                  if (BuildConfig.DEBUG) {
+                    notify.InitialStatus?.let {
+                      TSLog.d(
+                          TAG,
+                          "received initial status: peers=${it.Peer?.size ?: 0}, users=${it.User?.size ?: 0}",
+                      )
+                    }
+                    val peersChanged = notify.PeersChanged?.size ?: 0
+                    val peersRemoved = notify.PeersRemoved?.size ?: 0
+                    val users = notify.UserProfiles?.size ?: 0
+                    if (
+                        notify.SelfChange != null ||
+                            peersChanged > 0 ||
+                            peersRemoved > 0 ||
+                            users > 0
+                    ) {
+                      TSLog.d(
+                          TAG,
+                          "received bus update: self=${notify.SelfChange != null}, peersChanged=$peersChanged, peersRemoved=$peersRemoved, users=$users",
+                      )
+                    }
+                  }
+                  updateNetworkMap(notify)
+                  _selfNodeUpdate.update { previous -> notify.nextSelfNodeUpdate(previous) }
 
-              notify.Prefs?.let(prefs::set)
-              notify.Engine?.let(engineStatus::set)
-              notify.TailFSShares?.let(tailFSShares::set)
-              notify.BrowseToURL?.let(browseToURL::set)
-              notify.LoginFinished?.let {
-                browseToURL.value = null
-                loginFinished.set(it.property)
-              }
-              notify.Version?.let(version::set)
-              notify.OutgoingFiles?.let(outgoingFiles::set)
-              notify.FilesWaiting?.let(filesWaiting::set)
-              notify.IncomingFiles?.let(incomingFiles::set)
-              notify.Health?.let {
-                if (INJECT_FAKE_HEALTH_WARNINGS) {
-                  injectFakeHealthState()
-                } else {
-                  health.set(it)
+                  notify.Prefs?.let(prefs::set)
+                  notify.Engine?.let(engineStatus::set)
+                  notify.TailFSShares?.let(tailFSShares::set)
+                  // Never briefly publish a stale browser URL from a batch which
+                  // already reports that login succeeded.
+                  if (notify.LoginFinished != null) browseToURL.value = null
+                  else notify.BrowseToURL?.let(browseToURL::set)
+                  notify.Version?.let(version::set)
+                  notify.OutgoingFiles?.let(outgoingFiles::set)
+                  notify.FilesWaiting?.let(filesWaiting::set)
+                  notify.IncomingFiles?.let(incomingFiles::set)
+                  notify.Health?.let {
+                    if (INJECT_FAKE_HEALTH_WARNINGS) {
+                      injectFakeHealthState()
+                    } else {
+                      health.set(it)
+                    }
+                  }
                 }
+                    .onFailure { TSLog.e(TAG, "failed to process IPN notification", it) }
               }
-            }
-                .onFailure { TSLog.e(TAG, "failed to process IPN notification", it) }
+          // Registration can block until the backend is ready. Ensure a stop or
+          // app replacement during registration also closes the eventual watcher.
+          try {
+            awaitCancellation()
+          } finally {
+            manager.stop()
           }
-    }
+        }
   }
 
+  @Synchronized
   fun stop() {
     TSLog.d(TAG, "Stopping Notifier")
-    manager?.let {
-      it.stop()
-      manager = null
-    }
+    watchJob?.cancel()
+    watchJob = null
   }
 
   // NotifyWatchOpt is a bitmask of options supplied to the notifier to specify which
@@ -192,11 +317,8 @@ object Notifier {
     PeerChanges(4096),
     NoNetmap(8192),
     InitialStatus(16384),
+    PeerPatches(1 shl 15),
     SuspendWhenBehind(1 shl 19),
-  }
-
-  fun setState(newState: Ipn.State) {
-    _state.value = newState
   }
 
   @Synchronized
@@ -248,14 +370,16 @@ object Notifier {
     }
 
     // Peer deltas require a self node to establish which tailnet they belong to.
-    // Wait for InitailStatus or SelfChange to provide one.
+    // Wait for InitialStatus or SelfChange to provide one.
     if (next == null) {
       return
     }
 
     notify.UserProfiles?.let { userProfiles.putAll(it) }
 
-    next = next.copy(UserProfiles = userProfiles.toMap())
+    if (!notify.UserProfiles.isNullOrEmpty()) {
+      next = next.copy(UserProfiles = userProfiles.toMap())
+    }
     if (self != null) {
       next =
           next.copy(
@@ -271,50 +395,25 @@ object Notifier {
     val changed = notify.PeersChanged
     if (!changed.isNullOrEmpty()) {
       val suffix = next.magicDNSSuffix()
-      next = next.copy(Peers = mergePeers(next.Peers, changed.map { it.withDisplayNames(suffix) }))
-    }
-
-    val peers = next.Peers.orEmpty()
-    val duplicateStableIDs = peers.groupBy { it.StableID }.filterValues { it.size > 1 }
-    val duplicateNodeIDs = peers.groupBy { it.ID }.filterValues { it.size > 1 }
-    val selfInPeersByStableID = peers.any { it.StableID == next.SelfNode.StableID }
-    val selfInPeersByNodeID = peers.any { it.ID == next.SelfNode.ID }
-
-    check(
-        duplicateStableIDs.isEmpty() &&
-            duplicateNodeIDs.isEmpty() &&
-            !selfInPeersByStableID &&
-            !selfInPeersByNodeID
-    ) {
-      buildString {
-        append("Invalid Notifier netmap")
-        append("; sourceInitial=${initial != null}")
-        append("; hadSelfChange=${self != null}")
-        append("; peersChanged=${changed?.size ?: 0}")
-        append("; peersRemoved=${removed?.size ?: 0}")
-        append("; peers=${peers.size}")
-        append("; selfNodeID=${next.SelfNode.ID}")
-        append("; selfStableID=${next.SelfNode.StableID}")
-        append("; duplicateStableIDs=${duplicateStableIDs.keys}")
-        append("; duplicateNodeIDs=${duplicateNodeIDs.keys}")
-        append("; selfInPeersByStableID=$selfInPeersByStableID")
-        append("; selfInPeersByNodeID=$selfInPeersByNodeID")
-        if (duplicateStableIDs.isNotEmpty()) {
-          append("; entries=")
-          append(
-              duplicateStableIDs.entries.joinToString("|") { (stableID, nodes) ->
-                "$stableID=[" +
-                    nodes.joinToString(",") { node -> "nodeID=${node.ID}/user=${node.User}" } +
-                    "]"
-              }
+      next =
+          next.copy(
+              Peers =
+                  mergeDeviceUpdates(
+                      next.SelfNode,
+                      next.Peers.orEmpty(),
+                      changed.map { it.withDisplayNames(suffix) },
+                  )
           )
-        }
-      }
     }
 
-    if (next != cur) {
-      _netmap.set(next)
+    val patches = notify.PeerChangedPatch
+    if (!patches.isNullOrEmpty()) {
+      val peers = next.Peers.orEmpty()
+      val patched = applyPeerPatches(peers, patches)
+      if (patched !== peers) next = next.copy(Peers = patched)
     }
+    // StateFlow already performs structural equality before publishing.
+    if (next !== cur) _netmap.value = next
     if (initial != null) {
       if (BuildConfig.DEBUG) {
         TSLog.d(
@@ -325,23 +424,14 @@ object Notifier {
     }
   }
 
-  private fun mergePeers(
-      peers: List<Tailcfg.Node>?,
-      changed: List<Tailcfg.Node>,
-  ): List<Tailcfg.Node> {
-    val byID = linkedMapOf<NodeID, Tailcfg.Node>()
-    peers.orEmpty().forEach { byID[it.ID] = it }
-    changed.forEach { byID[it.ID] = it }
-    return byID.values.toList()
-  }
-
   private fun IpnState.Status.toNetworkMapOrNull(
       profiles: Map<String, Tailcfg.UserProfile>
   ): Netmap.NetworkMap? {
     val self = Self?.toNode(this) ?: return null
     return Netmap.NetworkMap(
         SelfNode = self,
-        Peers = Peer?.values?.map { it.toNode(this) }.orEmpty(),
+        Peers =
+            mergeDeviceUpdates(self, emptyList(), Peer?.values?.map { it.toNode(this) }.orEmpty()),
         Domain = CurrentTailnet?.Name.orEmpty(),
         UserProfiles = profiles,
         TKAEnabled = false,

@@ -3,14 +3,16 @@
 
 package com.tailscale.ipn.ui.view
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -125,6 +127,7 @@ fun LoginWithAuthKeyView(
         onSubmitAction = {
           loginWithAuthKeyViewModel.setAuthKey(it, customLoginNav.onNavigateHome)
         },
+        maskInput = true,
     )
   }
 
@@ -136,6 +139,7 @@ fun LoginWithAuthKeyView(
 private fun LoginView(
     innerPadding: PaddingValues = PaddingValues(16.dp),
     strings: LoginViewStrings,
+    maskInput: Boolean = false,
     onSubmitAction: (String) -> Unit,
 ) {
   var textVal by remember { mutableStateOf("") }
@@ -144,52 +148,70 @@ private fun LoginView(
       modifier =
           Modifier.padding(innerPadding)
               .fillMaxWidth()
-              .background(MaterialTheme.colorScheme.surface)
+              .imePadding()
+              .verticalScroll(rememberScrollState())
+              .padding(horizontal = 16.dp)
   ) {
-    ListItem(
-        colors = MaterialTheme.colorScheme.listItem,
-        headlineContent = { Text(text = strings.title) },
-        supportingContent = { Text(text = strings.explanation) },
-    )
+    if (!AndroidTVUtil.isAndroidTV())
+        com.tailscale.ipn.ui.components.NetworkHero(R.drawable.wm_server)
+    SettingsGroup(inset = false) {
+      ListItem(
+          colors = MaterialTheme.colorScheme.listItem,
+          headlineContent = { Text(text = strings.title) },
+          supportingContent = { Text(text = strings.explanation) },
+      )
 
-    ListItem(
-        colors = MaterialTheme.colorScheme.listItem,
-        headlineContent = { Text(text = strings.inputTitle) },
-        supportingContent = {
-          OutlinedTextField(
-              modifier = Modifier.fillMaxWidth(),
-              colors =
-                  TextFieldDefaults.colors(
-                      focusedContainerColor = Color.Transparent,
-                      unfocusedContainerColor = Color.Transparent,
-                  ),
-              textStyle = MaterialTheme.typography.bodyMedium,
-              value = textVal,
-              onValueChange = { textVal = it },
-              placeholder = {
-                Text(strings.placeholder, style = MaterialTheme.typography.bodySmall)
-              },
-              keyboardOptions =
-                  KeyboardOptions(
-                      capitalization = KeyboardCapitalization.None,
-                      imeAction = ImeAction.Go,
-                  ),
-              keyboardActions = KeyboardActions(onGo = { onSubmitAction(textVal) }),
-          )
-        },
-    )
-
-    ListItem(
-        colors = MaterialTheme.colorScheme.listItem,
-        headlineContent = {
-          Box(modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = { onSubmitAction(textVal) },
-                content = { Text(stringResource(id = R.string.add_account_short)) },
+      ListItem(
+          colors = MaterialTheme.colorScheme.listItem,
+          headlineContent = { Text(text = strings.inputTitle) },
+          supportingContent = {
+            OutlinedTextField(
+                modifier = Modifier.fillMaxWidth(),
+                colors =
+                    TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                    ),
+                textStyle = MaterialTheme.typography.bodyMedium,
+                visualTransformation =
+                    if (maskInput) androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    else androidx.compose.ui.text.input.VisualTransformation.None,
+                singleLine = true,
+                value = textVal,
+                onValueChange = { textVal = it },
+                placeholder = {
+                  Text(strings.placeholder, style = MaterialTheme.typography.bodySmall)
+                },
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType =
+                            if (maskInput) androidx.compose.ui.text.input.KeyboardType.Password
+                            else androidx.compose.ui.text.input.KeyboardType.Uri,
+                        capitalization = KeyboardCapitalization.None,
+                        imeAction = ImeAction.Go,
+                    ),
+                keyboardActions =
+                    KeyboardActions(
+                        onGo = { if (textVal.isNotBlank()) onSubmitAction(textVal.trim()) }
+                    ),
             )
-          }
-        },
-    )
+          },
+      )
+
+      ListItem(
+          colors = MaterialTheme.colorScheme.listItem,
+          headlineContent = {
+            Box(modifier = Modifier.fillMaxWidth()) {
+              Button(
+                  modifier = Modifier.fillMaxWidth(),
+                  enabled = textVal.isNotBlank(),
+                  onClick = { onSubmitAction(textVal.trim()) },
+                  content = { Text(stringResource(id = R.string.add_account_short)) },
+              )
+            }
+          },
+      )
+    }
   }
 }
 

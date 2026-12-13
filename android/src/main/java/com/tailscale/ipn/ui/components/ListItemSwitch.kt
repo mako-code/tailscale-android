@@ -3,11 +3,14 @@
 
 package com.tailscale.ipn.ui.components
 
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import com.tailscale.ipn.ui.theme.listItem
 import com.tailscale.ipn.ui.view.TintedSwitch
 
@@ -21,6 +24,13 @@ fun ListItemSwitch(
     onToggle: (Boolean) -> Unit = {},
 ) {
   ListItem(
+      modifier =
+          Modifier.toggleable(
+              value = isOn,
+              enabled = enabled,
+              role = Role.Switch,
+              onValueChange = onToggle,
+          ),
       colors = MaterialTheme.colorScheme.listItem,
       headlineContent = {
         Text(
@@ -38,8 +48,6 @@ fun ListItemSwitch(
               )
             }
           },
-      trailingContent = {
-        TintedSwitch(checked = isOn, onCheckedChange = onToggle, enabled = enabled)
-      },
+      trailingContent = { TintedSwitch(checked = isOn, onCheckedChange = null, enabled = enabled) },
   )
 }

@@ -11,28 +11,33 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.tailscale.ipn.ui.view.TailscaleLogoView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tailscale.ipn.ui.components.WaymeshProgress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 object LoadingIndicator {
-  private val loading = MutableStateFlow(false)
+  private val pending = MutableStateFlow(0)
+
+  fun tryStart(): Boolean = pending.compareAndSet(0, 1)
 
   fun start() {
-    loading.value = true
+    pending.update { it + 1 }
   }
 
   fun stop() {
-    loading.value = false
+    pending.update { (it - 1).coerceAtLeast(0) }
   }
+
+  internal val isBusy
+    get() = pending.value > 0
 
   @Composable
   fun Wrap(content: @Composable () -> Unit) {
@@ -41,8 +46,8 @@ object LoadingIndicator {
         contentAlignment = Alignment.Center,
     ) {
       content()
-      val isLoading by loading.collectAsState()
-      if (isLoading) {
+      val count by pending.collectAsStateWithLifecycle()
+      if (count > 0) {
         Box(Modifier.clickable {}.matchParentSize().background(Color.Gray.copy(alpha = 0.0f)))
 
         val showSpinner: State<Boolean> =
@@ -56,11 +61,7 @@ object LoadingIndicator {
               modifier = Modifier.fillMaxWidth(),
               horizontalAlignment = Alignment.CenterHorizontally,
           ) {
-            TailscaleLogoView(
-                true,
-                usesOnBackgroundColors = false,
-                Modifier.size(72.dp).alpha(0.4f),
-            )
+            WaymeshProgress(Modifier.size(72.dp))
           }
         }
       }

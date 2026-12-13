@@ -1,0 +1,15 @@
+<resources>
+    <string name="wm_review_summary">Review connection summary</string>
+    <string name="wm_summary_title">Connection summary</string>
+    <string name="wm_summary_private">This is everything that will be copied. Names, addresses, warning text and logs are omitted.</string>
+    <string name="wm_summary_unknown">Unknown</string>
+    <string name="wm_summary_battery">Battery Saver</string>
+    <string name="wm_summary_engine">Connection state</string>
+    <string name="wm_summary_dns">Tailscale DNS preference</string>
+    <string name="wm_summary_exit">Exit node selected</string>
+    <string name="wm_summary_warnings">Active warnings</string>
+    <string name="wm_search_clear">Clear filter</string>
+    <string name="wm_not_now">Not now</string>
+    <string name="wm_disconnecting">Disconnecting…</string>
+    <string name="wm_in_use">In use by another user</string>
+</resources>

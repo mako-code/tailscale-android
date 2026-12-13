@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.net.toUri
 
 object BrowserOpener {
   // Launches ACTION_VIEW for any URI. For http(s), pins to the user's default browser
@@ -32,7 +33,7 @@ object BrowserOpener {
 
   private fun defaultBrowserPackage(context: Context): String? {
     val probe =
-        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"))
+        Intent(Intent.ACTION_VIEW, "https://www.example.com".toUri())
             .addCategory(Intent.CATEGORY_BROWSABLE)
     val ri =
         context.packageManager.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)

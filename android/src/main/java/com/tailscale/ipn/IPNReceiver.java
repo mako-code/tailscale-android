@@ -20,12 +20,12 @@ import java.util.Objects;
  */
 public class IPNReceiver extends BroadcastReceiver {
 
-    public static final String INTENT_CONNECT_VPN = "com.tailscale.ipn.CONNECT_VPN";
-    public static final String INTENT_DISCONNECT_VPN = "com.tailscale.ipn.DISCONNECT_VPN";
-    public static final String INTENT_INTEGRATION_LOGIN = "com.tailscale.ipn.integration.LOGIN";
-    private static final String INTENT_USE_EXIT_NODE = "com.tailscale.ipn.USE_EXIT_NODE";
+    public static final String INTENT_CONNECT_VPN = "app.waymesh.android.CONNECT_VPN";
+    public static final String INTENT_DISCONNECT_VPN = "app.waymesh.android.DISCONNECT_VPN";
+    private static final String INTENT_USE_EXIT_NODE = "app.waymesh.android.USE_EXIT_NODE";
 
     // Unique work names prevent connect/disconnect flapping from enqueuing a long backlog.
+    static final String LOCAL_ACTION = "waymesh.localAction";
     private static final String WORK_CONNECT = "ipn-connect-vpn";
     private static final String WORK_DISCONNECT = "ipn-disconnect-vpn";
     private static final String WORK_USE_EXIT_NODE = "ipn-use-exit-node";
@@ -34,12 +34,16 @@ public class IPNReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
 
-        final WorkManager workManager = WorkManager.getInstance(context);
         final String action = intent.getAction();
+        final boolean local = this instanceof NotificationActionReceiver;
+        if (!local && !ExternalAutomation.allowed(context)) return;
+        final Data origin = new Data.Builder().putBoolean(LOCAL_ACTION, local).build();
+        final WorkManager workManager = WorkManager.getInstance(context);
 
         if (Objects.equals(action, INTENT_CONNECT_VPN)) {
             OneTimeWorkRequest req =
                     new OneTimeWorkRequest.Builder(StartVPNWorker.class)
+                            .setInputData(origin)
                             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                             .addTag(WORK_CONNECT)
                             .build();
@@ -49,6 +53,7 @@ public class IPNReceiver extends BroadcastReceiver {
         } else if (Objects.equals(action, INTENT_DISCONNECT_VPN)) {
             OneTimeWorkRequest req =
                     new OneTimeWorkRequest.Builder(StopVPNWorker.class)
+                            .setInputData(origin)
                             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                             .addTag(WORK_DISCONNECT)
                             .build();
@@ -57,6 +62,7 @@ public class IPNReceiver extends BroadcastReceiver {
 
         } else if (Objects.equals(action, INTENT_USE_EXIT_NODE)) {
             String exitNode = intent.getStringExtra("exitNode");
+            if (exitNode != null && exitNode.length() > 255) return;
             boolean allowLanAccess = intent.getBooleanExtra("allowLanAccess", false);
 
             Data input =
@@ -73,27 +79,6 @@ public class IPNReceiver extends BroadcastReceiver {
                             .build();
 
             workManager.enqueueUniqueWork(WORK_USE_EXIT_NODE, ExistingWorkPolicy.REPLACE, req);
-        } else if (BuildConfig.DEBUG && Objects.equals(action, INTENT_INTEGRATION_LOGIN)) {
-            Data input =
-                    new Data.Builder()
-                            .putString(
-                                    IntegrationLoginWorker.EXTRA_CONTROL_URL,
-                                    intent.getStringExtra(
-                                            IntegrationLoginWorker.EXTRA_CONTROL_URL))
-                            .putString(
-                                    IntegrationLoginWorker.EXTRA_AUTH_KEY,
-                                    intent.getStringExtra(IntegrationLoginWorker.EXTRA_AUTH_KEY))
-                            .build();
-
-            OneTimeWorkRequest req =
-                    new OneTimeWorkRequest.Builder(IntegrationLoginWorker.class)
-                            .setInputData(input)
-                            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                            .addTag(IntegrationLoginWorker.WORK_NAME)
-                            .build();
-
-            workManager.enqueueUniqueWork(
-                    IntegrationLoginWorker.WORK_NAME, ExistingWorkPolicy.REPLACE, req);
         }
     }
 }

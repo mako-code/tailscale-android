@@ -24,6 +24,8 @@ package com.tailscale.ipn.ui.util
 
 /** Flag turns an ISO3166 country code into a flag emoji. */
 fun String.flag(): String {
+  // Exit nodes can publish a city without a valid two-letter country code.
+  if (length != 2 || any { it !in 'a'..'z' && it !in 'A'..'Z' }) return "🌐"
   val caps = this.uppercase()
   val flagOffset = 0x1F1E6
   val asciiOffset = 0x41

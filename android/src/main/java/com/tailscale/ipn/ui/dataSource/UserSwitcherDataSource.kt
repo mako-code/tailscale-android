@@ -3,6 +3,7 @@
 
 package com.tailscale.ipn.ui.dataSource
 
+import com.tailscale.ipn.App
 import com.tailscale.ipn.UninitializedApp
 import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.model.Ipn
@@ -12,6 +13,7 @@ import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.util.TSLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 interface UserSwitcherDataSource {
   val state: StateFlow<Ipn.State>
@@ -72,17 +74,21 @@ class UserSwitcherDataSourceImpl : UserSwitcherDataSource {
       profile: IpnLocal.LoginProfile,
       completionHandler: (Result<String>) -> Unit,
   ) {
-    Client(scope).editPrefs(Ipn.MaskedPrefs().apply { WantRunning = false }) { result ->
+    val reconnect = state.value == Ipn.State.Running || state.value == Ipn.State.Starting
+    // Finish the pause/switch pair if the user leaves this screen mid-request.
+    // Only the UI callback belongs to the screen.
+    val client = Client(App.get().applicationScope)
+    client.editPrefs(Ipn.MaskedPrefs().apply { WantRunning = false }) { result ->
       result
           .onSuccess {
-            Client(scope).switchProfile(profile) {
-              startVPN()
-              completionHandler(it)
+            client.switchProfile(profile) { switched ->
+              if (reconnect) startVPN()
+              scope.launch { completionHandler(switched) }
             }
           }
           .onFailure {
-            // Preserve the existing behavior: log this failure without invoking the callback.
-            TSLog.e(tag, "Error setting wantRunning to false: ${it.message}")
+            TSLog.e(tag, "Failed to pause VPN for account change")
+            scope.launch { completionHandler(Result.failure(it)) }
           }
     }
   }

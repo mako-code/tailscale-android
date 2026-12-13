@@ -8,6 +8,7 @@ import com.tailscale.ipn.util.InlineShare
 import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonElement
 
 class Ipn {
 
@@ -32,6 +33,20 @@ class Ipn {
     }
   }
 
+  // The pinned engine emits presence, endpoint and DERP deltas. Model the
+  // other tailcfg.PeerChange fields shared with Android's Tailcfg.Node too,
+  // even when the current publisher sends a full node for those changes.
+  @Serializable
+  data class PeerPatch(
+      val NodeID: Long,
+      val Online: Boolean? = null,
+      val LastSeen: String? = null,
+      val Endpoints: List<String>? = null,
+      val Key: KeyNodePublic? = null,
+      val KeyExpiry: String? = null,
+      val CapMap: Map<String, JsonElement?>? = null,
+  )
+
   // A notification message received on the Notify bus.  Fields will be populated based
   // on which NotifyWatchOpts were set when the Notifier was created.
   @Serializable
@@ -46,6 +61,7 @@ class Ipn {
       var SelfChange: Tailcfg.Node? = null,
       var InitialStatus: IpnState.Status? = null,
       var PeersChanged: List<Tailcfg.Node>? = null,
+      var PeerChangedPatch: List<PeerPatch>? = null,
       var PeersRemoved: List<NodeID>? = null,
       var UserProfiles: Map<String, Tailcfg.UserProfile>? = null,
       var Engine: EngineStatus? = null,

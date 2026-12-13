@@ -6,6 +6,7 @@ package com.tailscale.ipn.ui.viewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tailscale.ipn.UninitializedApp
+import com.tailscale.ipn.awaitSingleCallback
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.ui.dataSource.LoginActionsDataSource
 import com.tailscale.ipn.ui.dataSource.LoginActionsDataSourceImpl
@@ -14,15 +15,27 @@ import com.tailscale.ipn.ui.dataSource.RunExitNodeDataSourceImpl
 import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnLocal
-import com.tailscale.ipn.ui.model.UserID
+import com.tailscale.ipn.ui.model.Netmap
+import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.util.AdvertisedRoutesHelper
 import com.tailscale.ipn.ui.util.LoadingIndicator
 import com.tailscale.ipn.ui.util.set
 import com.tailscale.ipn.util.TSLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
@@ -30,28 +43,42 @@ import kotlinx.coroutines.launch
  * notifications, managing login/logout, updating preferences, etc.
  */
 open class IpnViewModel(
-    private val loginActionsDataSource: LoginActionsDataSource = LoginActionsDataSourceImpl(),
+    protected val loginActionsDataSource: LoginActionsDataSource = LoginActionsDataSourceImpl(),
     private val runExitNodeDataSource: RunExitNodeDataSource = RunExitNodeDataSourceImpl(),
 ) : ViewModel() {
   protected val TAG = this::class.simpleName
 
   val loggedInUser: StateFlow<IpnLocal.LoginProfile?> = MutableStateFlow(null)
-  val loginProfiles: StateFlow<List<IpnLocal.LoginProfile>?> = MutableStateFlow(null)
 
   private val _vpnPrepared = MutableStateFlow(false)
   val vpnPrepared: StateFlow<Boolean> = _vpnPrepared
 
-  // The userId associated with the current node. ie: The logged-in user.
-  private var selfNodeUserId: UserID? = null
-
-  val isRunningExitNode: StateFlow<Boolean> = MutableStateFlow(false)
-  private var lastPrefs: Ipn.Prefs? = null
+  private var profileRequest = 0L
 
   val prefs = Notifier.prefs
   val netmap = Notifier.netmap
-  private val _nodeState = MutableStateFlow(NodeState.NONE)
-  val nodeState: StateFlow<NodeState> = _nodeState
+  protected val runningMap = Notifier.state.runningNetworkMap(netmap)
   val managedByOrganization = MDMSettings.managedByOrganizationName.flow
+
+  // Identity, expiry and the account menu all need self. An account switch
+  // can also happen with the tunnel stopped. Filter remote peer traffic
+  // before waking main-thread collectors, and retain self across navigation.
+  val selfNode: StateFlow<Tailcfg.Node?> =
+      combine(
+              netmap
+                  .map { it?.SelfNode }
+                  .distinctUntilChanged { old, new -> old === new }
+                  .distinctUntilChanged { old, new -> old.sameDeviceRow(new) },
+              Notifier.state.map { it > Ipn.State.NeedsLogin }.distinctUntilChanged(),
+          ) { node, signedIn ->
+            if (signedIn) node else null
+          }
+          .flowOn(Dispatchers.Default)
+          .stateIn(
+              viewModelScope,
+              SharingStarted.Eagerly,
+              if (Notifier.state.value > Ipn.State.NeedsLogin) netmap.value?.SelfNode else null,
+          )
 
   enum class NodeState {
     NONE,
@@ -72,75 +99,38 @@ open class IpnViewModel(
     RUNNING_AS_EXIT_NODE,
   }
 
+  // Resolve the chosen peer once off the UI thread, only for visible consumers.
+  // Derive both fields from the same preferences, including advertised routes.
+  private val exitStatus =
+      combine(prefs, runningMap, MDMSettings.exitNodeID.flow) { prefs, map, policy ->
+            resolveExitStatus(prefs, map, policy.value != null)
+          }
+          .flowOn(Dispatchers.Default)
+          .stateIn(viewModelScope, SharingStarted.WhileSubscribed(500, 0), NoExit)
+
+  val nodeState: StateFlow<NodeState> =
+      exitStatus
+          .map { it.state }
+          .stateIn(viewModelScope, SharingStarted.WhileSubscribed(500, 0), NodeState.NONE)
+  val exitNodeName: StateFlow<String?> =
+      exitStatus
+          .map { it.name }
+          .stateIn(viewModelScope, SharingStarted.WhileSubscribed(500, 0), null)
+
   init {
+    // A single transition can publish state and identity together. Refresh once,
+    // and ignore a previous account's responses if they arrive late.
     viewModelScope.launch {
-      Notifier.state.collect {
-        // Reload the user profiles on all state transitions to ensure loggedInUser is
-        // correct
-        viewModelScope.launch { loadUserProfiles() }
-      }
-    }
-
-    // This will observe the userId of the current node and reload our user profiles if
-    // we discover it has changed (e.g. due to a login or user switch)
-    viewModelScope.launch {
-      Notifier.netmap.collect { netmap ->
-        netmap?.SelfNode?.User.let {
-          if (it != selfNodeUserId) {
-            selfNodeUserId = it
-            viewModelScope.launch { loadUserProfiles() }
+      combine(
+              Notifier.state,
+              selfNode.map { it?.StableID }.distinctUntilChanged(),
+          ) { state, id ->
+            state to id
           }
-        }
-      }
+          .distinctUntilChanged()
+          .collect { loadUserProfiles() }
     }
 
-    viewModelScope.launch {
-      Notifier.prefs.collect {
-        it?.let {
-          lastPrefs = it
-          isRunningExitNode.set(AdvertisedRoutesHelper.exitNodeOnFromPrefs(it))
-        }
-      }
-    }
-
-    viewModelScope.launch {
-      combine(prefs, netmap, isRunningExitNode) { prefs, netmap, isRunningExitNode ->
-            // Handle nullability for prefs and netmap
-            val validPrefs = prefs ?: return@combine NodeState.NONE
-            val validNetmap = netmap ?: return@combine NodeState.NONE
-
-            val chosenExitNodeId = validPrefs.activeExitNodeID ?: validPrefs.selectedExitNodeID
-            val exitNodePeer = chosenExitNodeId?.let { id ->
-              validNetmap.Peers?.find { it.StableID == id }
-            }
-
-            when {
-              exitNodePeer?.Online == false -> {
-                if (MDMSettings.exitNodeID.flow.value.value != null) {
-                  NodeState.OFFLINE_MDM
-                } else if (validPrefs.activeExitNodeID != null) {
-                  NodeState.OFFLINE_ENABLED
-                } else {
-                  NodeState.OFFLINE_DISABLED
-                }
-              }
-              exitNodePeer != null -> {
-                if (!validPrefs.activeExitNodeID.isNullOrEmpty()) {
-                  NodeState.ACTIVE_AND_RUNNING
-                } else {
-                  NodeState.ACTIVE_NOT_RUNNING
-                }
-              }
-              isRunningExitNode -> {
-                NodeState.RUNNING_AS_EXIT_NODE
-              }
-              else -> {
-                NodeState.NONE
-              }
-            }
-          }
-          .collect { nodeState -> _nodeState.value = nodeState }
-    }
     TSLog.d(TAG, "Created")
   }
 
@@ -184,13 +174,9 @@ open class IpnViewModel(
   // User Profiles
 
   private fun loadUserProfiles() {
-    Client(viewModelScope).profiles { result ->
-      result.onSuccess(loginProfiles::set).onFailure {
-        TSLog.e(TAG, "Error loading profiles: ${it.message}")
-      }
-    }
-
+    val request = ++profileRequest
     Client(viewModelScope).currentProfile { result ->
+      if (request != profileRequest) return@currentProfile
       result
           .onSuccess { loggedInUser.set(if (it.isEmpty()) null else it) }
           .onFailure { TSLog.e(TAG, "Error loading current profile: ${it.message}") }
@@ -200,32 +186,78 @@ open class IpnViewModel(
   // Exit Node Manipulation
 
   fun toggleExitNode() {
-    val prefs = prefs.value ?: return
-
-    LoadingIndicator.start()
-    if (prefs.activeExitNodeID != null) {
-      // We have an active exit node so we should keep it, but disable it
-      Client(viewModelScope).setUseExitNode(false) { LoadingIndicator.stop() }
-    } else if (prefs.selectedExitNodeID != null) {
-      // We have a prior exit node to enable
-      Client(viewModelScope).setUseExitNode(true) { LoadingIndicator.stop() }
-    } else {
-      // This should not be possible.  In this state the button is hidden
-      TSLog.e(TAG, "No exit node to disable and no prior exit node to enable")
+    val current = prefs.value ?: return
+    if (current.activeExitNodeID == null && current.selectedExitNodeID == null) return
+    changeExitNode { done ->
+      Client(viewModelScope).setUseExitNode(current.activeExitNodeID == null, done)
     }
   }
 
   fun setRunningExitNode(isOn: Boolean) {
-    val currentPrefs = lastPrefs ?: return
-
-    LoadingIndicator.start()
-    runExitNodeDataSource.setRunningExitNode(
-        scope = viewModelScope,
-        currentPrefs = currentPrefs,
-        isOn = isOn,
-    ) { result ->
-      LoadingIndicator.stop()
-      TSLog.d(TAG, "Edited prefs: $result")
+    val current = prefs.value ?: return
+    changeExitNode { done ->
+      runExitNodeDataSource.setRunningExitNode(viewModelScope, current, isOn, done)
     }
   }
+
+  private fun changeExitNode(write: ((Result<Ipn.Prefs>) -> Unit) -> Unit) {
+    viewModelScope.launch {
+      if (!LoadingIndicator.tryStart()) return@launch
+      try {
+        awaitSingleCallback(write).onFailure { TSLog.e(TAG, "Could not change exit node") }
+      } finally {
+        LoadingIndicator.stop()
+      }
+    }
+  }
+}
+
+// Logout and account changes can leave a final network snapshot on the bus.
+// Invalidate display data at the state boundary even if the UI stays subscribed.
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun Flow<Ipn.State>.runningNetworkMap(
+    maps: Flow<Netmap.NetworkMap?>,
+): Flow<Netmap.NetworkMap?> = map {
+  it == Ipn.State.Running
+}
+    .distinctUntilChanged()
+    .flatMapLatest { running -> if (running) maps else flowOf(null) }
+    .buffer(0)
+
+// Neither the device list nor its actions use transport endpoints or the last
+// seen timestamp. Keep all other fields (including keys and capabilities)
+// authoritative. The full map remains available to other screens.
+internal fun Tailcfg.Node?.sameDeviceRow(next: Tailcfg.Node?): Boolean {
+  if (this === next) return true
+  if (this == null || next == null) return false
+  return if (Endpoints === next.Endpoints && LastSeen === next.LastSeen) this == next
+  else copy(Endpoints = next.Endpoints, LastSeen = next.LastSeen) == next
+}
+
+internal data class ExitStatus(val state: IpnViewModel.NodeState, val name: String? = null)
+
+private val NoExit = ExitStatus(IpnViewModel.NodeState.NONE)
+private val AdvertisingExit = ExitStatus(IpnViewModel.NodeState.RUNNING_AS_EXIT_NODE)
+
+internal fun resolveExitStatus(
+    prefs: Ipn.Prefs?,
+    map: Netmap.NetworkMap?,
+    managed: Boolean,
+): ExitStatus {
+  if (prefs == null || map == null) return NoExit
+  val active = prefs.activeExitNodeID
+  val peer =
+      (active ?: prefs.selectedExitNodeID)?.let { id -> map.Peers?.find { it.StableID == id } }
+  if (peer == null) {
+    return if (AdvertisedRoutesHelper.exitNodeOnFromPrefs(prefs)) AdvertisingExit else NoExit
+  }
+  val state =
+      when {
+        peer.Online == false && managed -> IpnViewModel.NodeState.OFFLINE_MDM
+        peer.Online == false && active != null -> IpnViewModel.NodeState.OFFLINE_ENABLED
+        peer.Online == false -> IpnViewModel.NodeState.OFFLINE_DISABLED
+        active != null -> IpnViewModel.NodeState.ACTIVE_AND_RUNNING
+        else -> IpnViewModel.NodeState.ACTIVE_NOT_RUNNING
+      }
+  return ExitStatus(state, if (active == null) null else peer.exitNodeName)
 }

@@ -120,6 +120,27 @@ class NetworkChangeCallbackTest {
     assertEquals("wifi", pickPreferredNetwork(listOf(cellular, validatedWifi)))
   }
 
+  @Test
+  fun equallyRankedNetworksKeepTheirRegistrationOrder() {
+    val first = candidate("first")
+    val second = candidate("second")
+    assertEquals("first", pickPreferredNetwork(listOf(first, second)))
+    assertEquals("second", pickPreferredNetwork(listOf(second, first)))
+  }
+
+  @Test
+  fun meteredDnsOutranksUnmeteredWithoutDns() {
+    assertEquals(
+        "cellular",
+        pickPreferredNetwork(
+            listOf(
+                candidate("wifi", nonMetered = true, hasDns = false),
+                candidate("cellular"),
+            )
+        ),
+    )
+  }
+
   private fun candidate(
       name: String,
       internet: Boolean = true,

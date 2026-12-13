@@ -47,20 +47,16 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -79,12 +75,14 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.tailscale.ipn.App
 import com.tailscale.ipn.R
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.mdm.ShowHide
 import com.tailscale.ipn.ui.Links
+import com.tailscale.ipn.ui.components.WaymeshLogo
+import com.tailscale.ipn.ui.components.WaymeshProgress
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnLocal
 import com.tailscale.ipn.ui.model.Netmap
@@ -112,15 +110,16 @@ import com.tailscale.ipn.ui.util.PeerSet
 import com.tailscale.ipn.ui.util.PeerSet.Companion.FAVORITES_ID
 import com.tailscale.ipn.ui.util.itemsWithDividers
 import com.tailscale.ipn.ui.util.set
-import com.tailscale.ipn.ui.viewModel.AppViewModel
 import com.tailscale.ipn.ui.viewModel.IpnViewModel.NodeState
 import com.tailscale.ipn.ui.viewModel.LoginStatus
 import com.tailscale.ipn.ui.viewModel.MainViewModel
 import com.tailscale.ipn.util.FeatureFlags
-import kotlinx.coroutines.flow.emptyFlow
 
 // Navigation actions for the MainView
 data class MainViewNavigation(
+    val onControls: () -> Unit = {},
+    val onSetup: (() -> Unit)? = null,
+    val onAccounts: (() -> Unit)? = null,
     val onNavigateToSettings: () -> Unit,
     val onNavigateToPeerDetails: (Tailcfg.Node) -> Unit,
     val onNavigateToExitNodes: () -> Unit,
@@ -135,131 +134,153 @@ fun MainView(
     navigation: MainViewNavigation,
     viewModel: MainViewModel,
 ) {
-  val currentPingDevice by viewModel.pingViewModel.peer.collectAsState()
-  val healthIcon by viewModel.healthIcon.collectAsState()
+  val currentPingDevice by viewModel.pingViewModel.peer.collectAsStateWithLifecycle()
+  val healthIcon by viewModel.healthIcon.collectAsStateWithLifecycle()
 
   LoadingIndicator.Wrap {
-    Scaffold(contentWindowInsets = WindowInsets.statusBars) { paddingInsets ->
+    // No dynamic app bars or snackbar here. Measure the list directly
+    // instead of subcomposing an entire page during the first Back frame.
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
       Column(
-          modifier = Modifier.fillMaxWidth().padding(paddingInsets),
+          modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars),
           verticalArrangement = Arrangement.Center,
       ) {
-        val isPrepared by viewModel.isVpnPrepared.collectAsState()
-        val isOn by viewModel.vpnToggleState.collectAsState()
-        val state by viewModel.ipnState.collectAsState()
-        val user by viewModel.loggedInUser.collectAsState()
-        val stateVal by viewModel.stateRes.collectAsState(initial = R.string.placeholder)
+        val state by viewModel.ipnState.collectAsStateWithLifecycle()
+        val user by viewModel.loggedInUser.collectAsStateWithLifecycle()
+        val stateVal by viewModel.stateRes.collectAsStateWithLifecycle()
         val stateStr = stringResource(id = stateVal)
-        val netmap by viewModel.netmap.collectAsState()
-        val showExitNodePicker by MDMSettings.exitNodesPicker.flow.collectAsState()
-        val disableToggle by MDMSettings.forceEnabled.flow.collectAsState()
-        val isToggleInProgress by viewModel.isToggleInProgress.collectAsState()
-        val showKeyExpiry by viewModel.showExpiry.collectAsState()
+        val showExitNodePicker by MDMSettings.exitNodesPicker.flow.collectAsStateWithLifecycle()
+        val disableToggle by MDMSettings.forceEnabled.flow.collectAsStateWithLifecycle()
+        val isToggleInProgress by viewModel.isToggleInProgress.collectAsStateWithLifecycle()
+        val showKeyExpiry by viewModel.showExpiry.collectAsStateWithLifecycle()
 
         val hideHeader = (isAndroidTV() && state == Ipn.State.NeedsLogin)
-        ListItem(
-            colors = MaterialTheme.colorScheme.surfaceContainerListItem,
-            leadingContent = {
-              if (!hideHeader) {
-                TintedSwitch(
-                    checked = isOn,
-                    enabled =
-                        !disableToggle.value &&
-                            !isToggleInProgress, // Disable switch if toggle is in progress
-                    onCheckedChange = { desiredState -> viewModel.toggleVpn(desiredState) },
-                )
-              }
-            },
-            headlineContent = {
-              user?.NetworkProfile?.tailnetNameForDisplay()?.let { domain ->
-                AutoResizingText(
-                    text = domain,
-                    style = MaterialTheme.typography.titleMedium.short,
-                    minFontSize = MaterialTheme.typography.minTextSize,
-                    overflow = TextOverflow.Ellipsis,
-                )
-              }
-            },
-            supportingContent = {
-              if (!hideHeader) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  Text(text = stateStr, style = MaterialTheme.typography.bodyMedium.short)
-                  healthIcon?.let {
-                    Spacer(modifier = Modifier.size(4.dp))
-                    IconButton(
-                        onClick = { navigation.onNavigateToHealth() },
-                        modifier = Modifier.size(16.dp),
-                    ) {
-                      Icon(
-                          painterResource(id = it),
-                          contentDescription = null,
-                          modifier = Modifier.size(16.dp),
-                          tint = MaterialTheme.colorScheme.error,
-                      )
-                    }
-                  }
-                }
-              }
-            },
-            trailingContent = {
-              Box(modifier = Modifier.padding(8.dp), contentAlignment = Alignment.CenterEnd) {
-                when (user) {
-                  null -> SettingsButton { navigation.onNavigateToSettings() }
-                  else -> {
-                    Avatar(
-                        profile = user,
-                        size = 36,
-                        isTv = isAndroidTV(),
-                        { navigation.onNavigateToSettings() },
-                        isFocusable = true,
+        if (!isAndroidTV()) {
+          WaymeshHeader(user, navigation, healthIcon)
+        } else
+            ListItem(
+                colors = MaterialTheme.colorScheme.surfaceContainerListItem,
+                leadingContent = {
+                  if (!hideHeader) {
+                    val isOn by viewModel.vpnToggleState.collectAsStateWithLifecycle()
+                    TintedSwitch(
+                        checked = isOn,
+                        enabled =
+                            !disableToggle.value &&
+                                !isToggleInProgress, // Disable switch if toggle is in progress
+                        onCheckedChange = { desiredState -> viewModel.toggleVpn(desiredState) },
                     )
                   }
-                }
-              }
-            },
-        )
+                },
+                headlineContent = {
+                  user?.NetworkProfile?.tailnetNameForDisplay()?.let { domain ->
+                    AutoResizingText(
+                        text = domain,
+                        style = MaterialTheme.typography.titleMedium.short,
+                        minFontSize = MaterialTheme.typography.minTextSize,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                },
+                supportingContent = {
+                  if (!hideHeader) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      Text(text = stateStr, style = MaterialTheme.typography.bodyMedium.short)
+                      healthIcon?.let {
+                        Spacer(modifier = Modifier.size(4.dp))
+                        IconButton(
+                            onClick = { navigation.onNavigateToHealth() },
+                            modifier = Modifier.size(16.dp),
+                        ) {
+                          Icon(
+                              painterResource(id = it),
+                              contentDescription = null,
+                              modifier = Modifier.size(16.dp),
+                              tint = MaterialTheme.colorScheme.error,
+                          )
+                        }
+                      }
+                    }
+                  }
+                },
+                trailingContent = {
+                  Box(modifier = Modifier.padding(8.dp), contentAlignment = Alignment.CenterEnd) {
+                    when (user) {
+                      null -> SettingsButton { navigation.onNavigateToSettings() }
+                      else -> {
+                        Avatar(
+                            profile = user,
+                            size = 36,
+                            isTv = isAndroidTV(),
+                            { navigation.onNavigateToSettings() },
+                            isFocusable = true,
+                        )
+                      }
+                    }
+                  }
+                },
+            )
         when (state) {
           Ipn.State.Running -> {
-            viewModel.maybeRequestVpnPermission()
+            // Request once on entry, never from a recomposition or after a denial.
+            LaunchedEffect(state) {
+              if (!viewModel.isVpnActive.value && viewModel.isVpnPrepared.value)
+                  viewModel.maybeRequestVpnPermission()
+            }
             LaunchVpnPermissionIfNeeded(viewModel)
-            PromptForMissingPermissions(viewModel)
+            // Phone notification consent is requested in context via Live connection status.
+            if (isAndroidTV() || android.os.Build.VERSION.SDK_INT < 30)
+                PromptForMissingPermissions(viewModel)
 
             if (showKeyExpiry) {
+              val netmap by viewModel.netmap.collectAsStateWithLifecycle()
               netmap?.let { ExpiryNotification(netmap = it, action = { viewModel.login() }) }
             }
-            if (showExitNodePicker.value == ShowHide.Show) {
+            if (isAndroidTV() && showExitNodePicker.value == ShowHide.Show) {
               ExitNodeStatus(
                   navAction = navigation.onNavigateToExitNodes,
                   viewModel = viewModel,
               )
             }
-            val pending by viewModel.pendingTaildrop.pendingItems.collectAsState()
+            val pending by viewModel.pendingTaildrop.pendingItems.collectAsStateWithLifecycle()
             if (pending.isNotEmpty()) {
               TaildropBannerView(viewModel = viewModel.pendingTaildrop)
             }
-            PeerList(
-                viewModel = viewModel,
-                onNavigateToPeerDetails = navigation.onNavigateToPeerDetails,
-                onSearchBarClick = navigation.onNavigateToSearch,
-                onSearch = { viewModel.searchPeers(it) },
-            )
+            if (!isAndroidTV())
+                WaymeshHome(
+                    viewModel,
+                    navigation,
+                    showExitNodePicker.value == ShowHide.Show,
+                    !disableToggle.value && !isToggleInProgress,
+                    stateStr,
+                )
+            else
+                PeerList(
+                    viewModel = viewModel,
+                    onNavigateToPeerDetails = navigation.onNavigateToPeerDetails,
+                    onSearchBarClick = navigation.onNavigateToSearch,
+                    onSearch = { viewModel.searchPeers(it) },
+                )
           }
           Ipn.State.NoState,
           Ipn.State.Starting -> StartingView()
           else -> {
+            val isPrepared by viewModel.isVpnPrepared.collectAsStateWithLifecycle()
+            val self by viewModel.selfNode.collectAsStateWithLifecycle()
             ConnectView(
                 state,
                 isPrepared,
                 // If Tailscale is stopping, don't automatically restart; wait for user to take
                 // action (eg, if the user connected to another VPN).
-                state != Ipn.State.Stopping,
+                isAndroidTV() && state != Ipn.State.Stopping,
                 user,
-                { viewModel.toggleVpn(desiredState = !isOn) },
+                { viewModel.toggleVpn(desiredState = true) },
                 { if (isAndroidTV()) viewModel.login() else viewModel.startBrowserLogin() },
                 loginAtUrl,
-                netmap?.SelfNode,
+                self,
                 { viewModel.showVPNPermissionLauncherIfUnauthorized() },
-                loginStatus = viewModel.browserLogin.state.collectAsState().value,
+                loginStatus = viewModel.browserLogin.state.collectAsStateWithLifecycle().value,
+                onSetup = navigation.onSetup,
             )
           }
         }
@@ -276,7 +297,7 @@ fun MainView(
         }
       }
       val showPendingSheet by
-          viewModel.pendingTaildrop.isPresentingPendingItemsList.collectAsState()
+          viewModel.pendingTaildrop.isPresentingPendingItemsList.collectAsStateWithLifecycle()
       if (showPendingSheet) {
         ModalBottomSheet(
             onDismissRequest = {
@@ -316,7 +337,7 @@ private fun TaildropDirectoryPickerPromptPreview() {
 @Composable
 private fun LaunchVpnPermissionIfNeeded(viewModel: MainViewModel) {
   val lifecycleOwner = LocalLifecycleOwner.current
-  val shouldRequest by viewModel.requestVpnPermission.collectAsState()
+  val shouldRequest by viewModel.requestVpnPermission.collectAsStateWithLifecycle()
   LaunchedEffect(shouldRequest) {
     if (!shouldRequest) return@LaunchedEffect
     // Defer showing permission launcher until activity is resumed to avoid silent RESULT_CANCELED
@@ -328,10 +349,10 @@ private fun LaunchVpnPermissionIfNeeded(viewModel: MainViewModel) {
 
 @Composable
 private fun ExitNodeStatus(navAction: () -> Unit, viewModel: MainViewModel) {
-  val nodeState by viewModel.nodeState.collectAsState()
-  val maybePrefs by viewModel.prefs.collectAsState()
-  val netmap by viewModel.netmap.collectAsState()
-  val managedByOrganization by viewModel.managedByOrganization.collectAsState()
+  val nodeState by viewModel.nodeState.collectAsStateWithLifecycle()
+  val maybePrefs by viewModel.prefs.collectAsStateWithLifecycle()
+  val netmap by viewModel.netmap.collectAsStateWithLifecycle()
+  val managedByOrganization by viewModel.managedByOrganization.collectAsStateWithLifecycle()
   // There's nothing to render if we haven't loaded the prefs yet
   val prefs = maybePrefs ?: return
   // The activeExitNode is the source of truth.  The selectedExitNode is only relevant if we
@@ -474,11 +495,7 @@ private fun StartingView() {
       verticalArrangement = Arrangement.Center,
       horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    TailscaleLogoView(
-        animated = true,
-        usesOnBackgroundColors = false,
-        Modifier.size(40.dp).alpha(0.3f),
-    )
+    WaymeshProgress(Modifier.size(58.dp))
   }
 }
 
@@ -494,7 +511,23 @@ fun ConnectView(
     selfNode: Tailcfg.Node?,
     showVPNPermissionLauncher: () -> Unit,
     loginStatus: LoginStatus = LoginStatus.Idle,
+    onSetup: (() -> Unit)? = null,
 ) {
+  if (!isAndroidTV() && state == Ipn.State.NeedsMachineAuth) {
+    ApprovalLanding(selfNode, loginAtUrlAction)
+    return
+  }
+  if (!isAndroidTV()) {
+    ConnectionLanding(
+        isPrepared,
+        state == Ipn.State.NeedsLogin || user == null || user.isEmpty(),
+        loginStatus,
+        connectAction,
+        loginAction,
+        onSetup,
+    )
+    return
+  }
   LaunchedEffect(isPrepared) {
     if (!isPrepared && shouldStartAutomatically) {
       showVPNPermissionLauncher()
@@ -519,7 +552,7 @@ fun ConnectView(
           horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         if (!isPrepared) {
-          TailscaleLogoView(modifier = Modifier.size(50.dp))
+          WaymeshLogo(Modifier.size(50.dp))
           Spacer(modifier = Modifier.size(1.dp))
           Text(
               text = stringResource(id = R.string.welcome_to_tailscale),
@@ -598,7 +631,7 @@ fun ConnectView(
             )
           }
         } else {
-          TailscaleLogoView(modifier = Modifier.size(50.dp))
+          WaymeshLogo(Modifier.size(50.dp))
           Spacer(modifier = Modifier.size(1.dp))
           Text(
               text = stringResource(id = R.string.welcome_to_tailscale),
@@ -703,63 +736,18 @@ fun PeerList(
     onSearch: (String) -> Unit,
 ) {
   val focusManager = LocalFocusManager.current
-  val peerList by viewModel.peers.collectAsState()
-  val searchTermStr by viewModel.searchTerm.collectAsState()
-  val expandedPeer by viewModel.expandedMenuPeer.collectAsState()
-  val netmap by viewModel.netmap.collectAsState()
-  val showNoResults by remember {
-    derivedStateOf { searchTermStr.isNotEmpty() && peerList.isEmpty() }
-  }
+  val searchTermStr by viewModel.searchTerm.collectAsStateWithLifecycle()
+  val peerList =
+      if (searchTermStr.isBlank()) viewModel.homeDevices.collectAsStateWithLifecycle().value.groups
+      else viewModel.searchViewPeers.collectAsStateWithLifecycle().value
+  val expandedPeer by viewModel.expandedMenuPeer.collectAsStateWithLifecycle()
+  val netmap by viewModel.netmap.collectAsStateWithLifecycle()
+  val showNoResults = searchTermStr.isNotEmpty() && peerList.isEmpty()
   var isSearchFocussed by remember { mutableStateOf(false) }
   var isListFocussed by remember { mutableStateOf(false) }
 
   // Restrict search to devices running API 33+ (see https://github.com/tailscale/corp/issues/27375)
   val enableSearch = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-
-  val renderedPeers = peerList.flatMap { peerSet ->
-    peerSet.nodes.map { peer -> peerSet.id to peer }
-  }
-  val duplicateRenderedStableIDs =
-      renderedPeers.groupBy { (_, peer) -> peer.StableID }.filterValues { it.size > 1 }
-  val duplicateRenderedNodeIDs =
-      renderedPeers.groupBy { (_, peer) -> peer.ID }.filterValues { it.size > 1 }
-
-  val netmapPeers = netmap?.Peers.orEmpty()
-  val self = netmap?.SelfNode
-  val duplicateNetmapStableIDs = netmapPeers.groupBy { it.StableID }.filterValues { it.size > 1 }
-  val duplicateNetmapNodeIDs = netmapPeers.groupBy { it.ID }.filterValues { it.size > 1 }
-  val selfInPeersByStableID = self != null && netmapPeers.any { it.StableID == self.StableID }
-  val selfInPeersByNodeID = self != null && netmapPeers.any { it.ID == self.ID }
-
-  check(duplicateRenderedStableIDs.isEmpty()) {
-    buildString {
-      append("Duplicate StableIDs in MainView")
-      append("; peerSets=${peerList.size}")
-      append("; renderedPeers=${renderedPeers.size}")
-      append("; netmapPeers=${netmapPeers.size}")
-      append("; duplicateRenderedStableIDs=${duplicateRenderedStableIDs.keys}")
-      append("; duplicateRenderedNodeIDs=${duplicateRenderedNodeIDs.keys}")
-      append("; duplicateNetmapStableIDs=${duplicateNetmapStableIDs.keys}")
-      append("; duplicateNetmapNodeIDs=${duplicateNetmapNodeIDs.keys}")
-      append("; selfNodeID=${self?.ID}")
-      append("; selfStableID=${self?.StableID}")
-      append("; selfInPeersByNodeID=$selfInPeersByNodeID")
-      append("; selfInPeersByStableID=$selfInPeersByStableID")
-      append("; entries=")
-      append(
-          duplicateRenderedStableIDs.entries.joinToString("|") { (stableID, entries) ->
-            "$stableID=[" +
-                entries.joinToString(",") { (setUser, peer) ->
-                  "nodeID=${peer.ID}" +
-                      "/peerUser=${peer.User}" +
-                      "/setUser=$setUser" +
-                      "/self=${self?.ID == peer.ID}"
-                } +
-                "]"
-          }
-      )
-    }
-  }
 
   Column(modifier = Modifier.fillMaxSize()) {
     if (enableSearch && FeatureFlags.isEnabled("enable_new_search")) {
@@ -886,7 +874,7 @@ fun PeerList(
               },
               supportingContent = {
                 Text(
-                    text = peer.Addresses?.first()?.split("/")?.first() ?: "",
+                    text = peer.Addresses?.firstOrNull()?.substringBefore('/').orEmpty(),
                     style =
                         MaterialTheme.typography.bodyMedium.copy(
                             lineHeight = MaterialTheme.typography.titleMedium.lineHeight
@@ -907,7 +895,7 @@ fun DeviceDropdownMenu(
     netmap: Netmap.NetworkMap?,
 ) {
   val localClipboardManager = LocalClipboardManager.current
-  val favorites by viewModel.favorites.collectAsState()
+  val favorites by viewModel.favorites.collectAsStateWithLifecycle()
   val isFavorite = favorites?.isFavoriteDevice(peer.StableID) == true
 
   DropdownMenu(
@@ -1064,14 +1052,22 @@ fun PromptForMissingPermissions(viewModel: MainViewModel) {
   if (viewModel.skipPromptsForAuthKeyLogin()) {
     return
   }
-  Permissions.prompt.forEach { (permission, requestPermissions) ->
-    ErrorDialog(
-        title = permission.title,
-        message = permission.description,
-        buttonText = R.string._continue,
-    ) {
-      requestPermissions()
-    }
+  Permissions.prompt.firstOrNull()?.let { (permission, request, skip) ->
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = skip,
+        title = { Text(stringResource(permission.title)) },
+        text = { Text(stringResource(permission.description)) },
+        confirmButton = {
+          androidx.compose.material3.TextButton(onClick = request) {
+            Text(stringResource(R.string._continue))
+          }
+        },
+        dismissButton = {
+          androidx.compose.material3.TextButton(onClick = skip) {
+            Text(stringResource(R.string.wm_not_now))
+          }
+        },
+    )
   }
 }
 
@@ -1123,23 +1119,4 @@ fun Search(
       }
     }
   }
-}
-
-@Preview
-@Composable
-fun MainViewPreview() {
-  val fakePrompt = emptyFlow<Unit>()
-  val appViewModel = AppViewModel(App.get(), fakePrompt)
-  val vm = MainViewModel(appViewModel)
-  MainView(
-      {},
-      MainViewNavigation(
-          onNavigateToSettings = {},
-          onNavigateToPeerDetails = {},
-          onNavigateToExitNodes = {},
-          onNavigateToHealth = {},
-          onNavigateToSearch = {},
-      ),
-      vm,
-  )
 }

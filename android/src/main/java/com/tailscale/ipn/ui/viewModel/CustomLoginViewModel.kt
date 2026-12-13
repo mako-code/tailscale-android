@@ -74,27 +74,35 @@ class LoginWithCustomControlURLViewModel(
 
   // Sets the custom control URL and invokes the login flow
   fun setControlURL(urlStr: String, onSuccess: () -> Unit) {
-    // Some basic checks that the entered URL is "reasonable".  The underlying
-    // localAPIClient will use the default server if we give it a broken URL,
-    // but we can make sure we can construct a URL from the input string and
-    // ensure it has an http/https scheme
-    when (
-        urlStr.startsWith("http", ignoreCase = true) && urlStr.contains("://") && urlStr.length > 7
-    ) {
-      false -> {
-        _errorDialog.value = ErrorDialogType.INVALID_CUSTOM_URL
-        return
-      }
-      true -> {
-        loginActions.loginWithCustomControlURL(viewModelScope, urlStr) {
-          it.onFailure { _errorDialog.value = ErrorDialogType.ADD_PROFILE_FAILED }
-          it.onSuccess { onSuccess() }
-        }
-      }
+    if (!validControlServer(urlStr)) {
+      _errorDialog.value = ErrorDialogType.INVALID_CUSTOM_URL
+      return
+    }
+    loginActions.loginWithCustomControlURL(viewModelScope, urlStr) {
+      it.onFailure { _errorDialog.value = ErrorDialogType.ADD_PROFILE_FAILED }
+      it.onSuccess { onSuccess() }
     }
   }
 
   fun clearErrorDialog() {
     _errorDialog.value = null
   }
+}
+
+// The engine can fall back to its default if given a malformed control URL.
+// Never silently send a self-hosted login to a different server.
+internal fun validControlServer(value: String): Boolean {
+  val uri =
+      try {
+        java.net.URI(value)
+      } catch (_: java.net.URISyntaxException) {
+        return false
+      }
+  return (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) &&
+      !uri.host.isNullOrBlank() &&
+      uri.userInfo == null &&
+      uri.query == null &&
+      uri.fragment == null &&
+      !uri.rawAuthority.endsWith(':') &&
+      (uri.port == -1 || uri.port in 1..65535)
 }

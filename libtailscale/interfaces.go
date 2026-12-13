@@ -180,59 +180,16 @@ type NotificationManager interface {
 	Stop()
 }
 
-// InputStream provides an adapter between Java's InputStream and Go's
-// io.Reader.
-type InputStream interface {
-	Read() ([]byte, error)
-	Close() error
-}
-
-// OutputStream provides an adapter between Java's OutputStream and Go's
-// io.WriteCloser.
-type OutputStream interface {
-	Write([]byte) (int, error)
-	Close() error
-}
-
-// ShareFileHelper corresponds to the Kotlin ShareFileHelper class
-type ShareFileHelper interface {
-	// OpenFileWriter creates or truncates a file named fileName at a given offset,
-	// returning an OutputStream for writing. Returns an error if the file cannot be opened.
-	OpenFileWriter(fileName string, offset int64) (stream OutputStream, err error)
-
-	// GetFileURI returns the SAF URI string for the file named fileName,
-	// or an error if the file cannot be resolved.
-	GetFileURI(fileName string) (uri string, err error)
-
-	// RenameFile renames the file at oldPath (a SAF URI) into the Taildrop directory,
-	// giving it the new targetName. Returns the SAF URI of the renamed file, or an error.
-	RenameFile(oldPath string, targetName string) (newURI string, err error)
-
-	// ListFilesJSON returns a JSON-encoded list of filenames in the Taildrop directory
-	// that end with the specified suffix. If the suffix is empty, it returns all files.
-	// Returns an error if no matching files are found or the directory cannot be accessed.
-	ListFilesJSON(suffix string) (json string, err error)
-
-	// OpenFileReader opens the file with the given name (typically a .partial file)
-	// and returns an InputStream for reading its contents.
-	// Returns an error if the file cannot be opened.
-	OpenFileReader(name string) (stream InputStream, err error)
-
-	// DeleteFile deletes the file identified by the given SAF URI string.
-	// Returns an error if the file could not be deleted.
-	DeleteFile(uri string) error
-
-	// GetFileInfo returns a JSON-encoded string containing metadata for fileName,
-	// matching the fields of androidFileInfo (name, size, modTime).
-	// Returns an error if the file does not exist or cannot be accessed.
-	GetFileInfo(fileName string) (json string, err error)
-}
-
 // The below are global callbacks that allow the Java application to notify Go
 // of various state changes.
 
 func RequestVPN(service IPNService) {
 	onVPNRequested <- service
+}
+
+// RefreshVPN reapplies Android app rules on an existing service. It never starts a VPN.
+func RefreshVPN(serviceID string) {
+	onRefreshVPN <- serviceID
 }
 
 func ServiceDisconnect(service IPNService) {

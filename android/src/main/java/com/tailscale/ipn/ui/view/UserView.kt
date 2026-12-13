@@ -71,12 +71,17 @@ fun UserView(
           },
           supportingContent = {
             Column {
-              AutoResizingText(
-                  text = profile.NetworkProfile?.tailnetNameForDisplay() ?: "",
-                  style = MaterialTheme.typography.bodyMedium.short,
-                  minFontSize = MaterialTheme.typography.minTextSize,
-                  overflow = TextOverflow.Ellipsis,
+              val tailnet = profile.NetworkProfile?.tailnetNameForDisplay()
+              if (
+                  !tailnet.isNullOrBlank() &&
+                      !tailnet.equals(profile.UserProfile.LoginName, ignoreCase = true)
               )
+                  AutoResizingText(
+                      text = tailnet,
+                      style = MaterialTheme.typography.bodyMedium.short,
+                      minFontSize = MaterialTheme.typography.minTextSize,
+                      overflow = TextOverflow.Ellipsis,
+                  )
 
               profile.customControlServerHostname()?.let {
                 AutoResizingText(

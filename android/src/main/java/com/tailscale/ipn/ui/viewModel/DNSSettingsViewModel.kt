@@ -80,43 +80,73 @@ class DNSSettingsViewModel(
         dataSource.dnsConfig(viewModelScope) { cont.resume(it) }
       }
 
+  private val privateDns = com.tailscale.ipn.NetworkChangeCallback.namedPrivateDns
+
   val uiState: StateFlow<DNSSettingsUiState> =
       combine(
-              dataSource.prefs,
+              combine(dataSource.prefs, privateDns) { prefs, named -> prefs to named },
               dnsConfig,
               dataSource.dnsSettingsPolicy,
-          ) { prefs, dnsConfig, policy ->
-            val corpDNS = prefs?.CorpDNS == true
-
-            DNSSettingsUiState(
-                enablementState =
-                    when (prefs?.CorpDNS) {
-                      null -> DNSEnablementState.NOT_RUNNING
-                      true -> DNSEnablementState.ENABLED
-                      false -> DNSEnablementState.DISABLED
-                    },
-                dnsConfig = dnsConfig,
-                useCorpDNS = corpDNS,
-                mdmHiddenFromUser = policy.value.hiddenFromUser,
+              combine(dataSource.state, dataSource.vpnActive) { state, active ->
+                state == Ipn.State.Running && active
+              },
+              dataSource.dnsWarning,
+          ) { source, config, policy, connected, warning ->
+            displayState(
+                source.first,
+                config,
+                policy.value.hiddenFromUser,
+                connected,
+                warning,
+                source.second,
             )
           }
           .stateIn(
               viewModelScope,
               SharingStarted.WhileSubscribed(5_000),
-              DNSSettingsUiState(),
+              // Don't flash "Not running" while the first config is loading.
+              displayState(
+                  dataSource.prefs.value,
+                  null,
+                  dataSource.dnsSettingsPolicy.value.value.hiddenFromUser,
+                  dataSource.state.value == Ipn.State.Running && dataSource.vpnActive.value,
+                  false,
+              ),
           )
 
-  fun setCorpDNS(
-      enabled: Boolean,
-      callback: (Result<Ipn.Prefs>) -> Unit,
-  ) {
-    if (dataSource.prefs.value == null) {
-      callback(Result.failure(Exception("no prefs")))
-      return
-    }
+  private fun displayState(
+      prefs: Ipn.Prefs?,
+      config: Tailcfg.DNSConfig?,
+      hidden: Boolean,
+      connected: Boolean,
+      warning: Boolean,
+      named: Boolean = privateDns.value,
+  ) =
+      DNSSettingsUiState(
+          enablementState =
+              when {
+                !connected -> DNSEnablementState.NOT_RUNNING
+                named &&
+                    prefs != null &&
+                    prefs.activeExitNodeID == null &&
+                    !com.tailscale.ipn.mdm.MDMSettings.isMDMConfigured -> DNSEnablementState.PRIVATE
+                prefs?.CorpDNS == false -> DNSEnablementState.DISABLED
+                warning -> DNSEnablementState.DEGRADED
+                prefs == null || config == null -> DNSEnablementState.UNKNOWN
+                else -> DNSEnablementState.ENABLED
+              },
+          dnsConfig = config.takeIf { connected },
+          useCorpDNS = prefs?.CorpDNS == true,
+          mdmHiddenFromUser = hidden,
+      )
 
+  suspend fun setCorpDNS(enabled: Boolean): Result<Ipn.Prefs> {
+    if (dataSource.prefs.value == null || dataSource.dnsSettingsPolicy.value.value.hiddenFromUser)
+        return Result.failure(IllegalStateException("DNS settings unavailable"))
     val prefsOut = Ipn.MaskedPrefs().apply { CorpDNS = enabled }
-    dataSource.editPrefs(viewModelScope, prefsOut, callback)
+    return com.tailscale.ipn.awaitSingleCallback {
+      dataSource.editPrefs(viewModelScope, prefsOut, it)
+    }
   }
 }
 
@@ -126,6 +156,24 @@ enum class DNSEnablementState(
     val symbolDrawable: Int,
     val tint: @Composable () -> Color,
 ) {
+  PRIVATE(
+      R.string.private_dns_title,
+      R.string.private_dns_detail,
+      R.drawable.wm_shield,
+      { MaterialTheme.colorScheme.primary },
+  ),
+  DEGRADED(
+      R.string.wm_dns_warning,
+      R.string.wm_dns_check,
+      R.drawable.xmark_circle,
+      { MaterialTheme.colorScheme.error },
+  ),
+  UNKNOWN(
+      R.string.wm_dns_unknown,
+      R.string.wm_dns_check,
+      R.drawable.xmark_circle,
+      { MaterialTheme.colorScheme.onSurfaceVariant },
+  ),
   NOT_RUNNING(
       R.string.not_running,
       R.string.tailscale_is_not_running_this_device_is_using_the_system_dns_resolver,

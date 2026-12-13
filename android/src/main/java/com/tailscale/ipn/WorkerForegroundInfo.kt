@@ -18,6 +18,8 @@ internal fun workerForegroundInfo(): ForegroundInfo {
           .setOngoing(true)
           .build()
 
+  if (android.os.Build.VERSION.SDK_INT < 34)
+      return ForegroundInfo(WORKER_FOREGROUND_NOTIFICATION_ID, notification)
   return ForegroundInfo(
       WORKER_FOREGROUND_NOTIFICATION_ID,
       notification,

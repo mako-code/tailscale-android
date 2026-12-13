@@ -1,0 +1,23 @@
+Waymesh for Android • 13 December 2026
+
+Connection and sign-in
+
+Waymesh is an independent client. It uses Android’s VPN service to send traffic for configured routes through your private network. An exit node can carry your internet traffic. Its operator and the DNS resolver you use may see destinations and other network information.
+
+Your browser and identity provider handle sign-in. Tailscale or your chosen control server receives device and account information, public keys, network endpoints and connection state. It supplies your network configuration and device list. Direct and relayed connections use the Tailscale engine. Your provider and network administrator set their own access and retention policies.
+
+Data on this device
+
+Waymesh stores sign-in state, device keys, settings, bookmarks, routing profiles and saved places in app storage. Device search matches the local device list. The app picker reads installed apps for split tunneling. Optional local connection history keeps up to 50 events. Taildrop sends files to the device you choose. Files saved outside Waymesh remain after the app is removed.
+
+Optional features
+
+Places uses precise background location through Google Play services to detect arrival and departure. Address suggestions use Android’s geocoder, which may send what you type to its provider. You can remove saved places and revoke permissions in Android settings. Network rules can read a Wi-Fi name when Android permits it. Enabling external automation lets other apps on this phone request VPN and exit-node changes.
+
+Diagnostics
+
+Remote client logging sends diagnostic logs and metrics to Tailscale. It starts off on new unmanaged installations. Managed devices can require logging. You can review your choice in Settings. Generating a report ID and sharing it with support are separate actions. Do not post private network information or report IDs publicly.
+
+Removal and contact
+
+Clear app storage or uninstall to remove local app data. This does not delete files you saved elsewhere, your provider account, network devices or data already retained by a service. Contact your provider or administrator for those requests. For Waymesh questions use the project link in About.

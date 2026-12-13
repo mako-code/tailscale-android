@@ -10,15 +10,12 @@ import com.tailscale.ipn.ui.dataSource.TaildropDataSource
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.view.ErrorDialogType
-import com.tailscale.ipn.util.TSLog
 import kotlin.collections.filter
 import kotlin.collections.orEmpty
-import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -50,9 +47,10 @@ class TaildropViewModel(
   // The overall VPN state
   val state = dataSource.state
 
-  // Set of OutgoingFile.IDs that we're currently transferring.
-  private val currentTransferIDs = MutableStateFlow<Set<String>>(emptySet())
-  // Flow of Ipn.OutgoingFiles with updated statuses for every entry in transferWithStatuses.
+  // The backend status drops the content URI. Keep only this share's
+  // originals, keyed by attempt ID (two documents can have the same name).
+  private val requests = MutableStateFlow<Map<String, Ipn.OutgoingFile>>(emptyMap())
+  private val rejected = MutableStateFlow<Set<String>>(emptySet())
   private val _transfers = MutableStateFlow<List<Ipn.OutgoingFile>>(emptyList())
   val transfers: StateFlow<List<Ipn.OutgoingFile>> = _transfers
 
@@ -70,35 +68,55 @@ class TaildropViewModel(
   private val _showDialog = MutableStateFlow<ErrorDialogType?>(null)
   val showDialog: StateFlow<ErrorDialogType?> = _showDialog.asStateFlow()
 
-  private var refreshJob: Job? = null
-  private val refreshIntervalMs = 5_000L
+  val loadFailed = MutableStateFlow(false)
+  val loading = MutableStateFlow(true)
+  private val retry = MutableStateFlow(0)
+
+  fun retryDiscovery() {
+    retry.value++
+  }
+
+  // The host collects only while visible. A peer list change or an explicit retry
+  // triggers discovery, never an idle timer. Cancellation invalidates old results.
+  suspend fun discover() {
+    combine(state, dataSource.peerChanges, retry) { state, _, _ -> state }
+        .collectLatest { state ->
+          if (state != Ipn.State.Running) {
+            _recentPeers.value = emptyList()
+            _otherPeers.value = emptyList()
+            return@collectLatest
+          }
+          loading.value = true
+          val result =
+              kotlinx.coroutines.suspendCancellableCoroutine<
+                  Result<com.tailscale.ipn.ui.dataSource.TaildropPeers>
+              > { cont ->
+                dataSource.loadPeers(kotlinx.coroutines.CoroutineScope(cont.context)) {
+                  cont.resumeWith(Result.success(it))
+                }
+              }
+          loadFailed.value = result.isFailure
+          _recentPeers.value = result.getOrNull()?.recent.orEmpty()
+          _otherPeers.value = result.getOrNull()?.other.orEmpty()
+          loading.value = false
+        }
+  }
 
   init {
     viewModelScope.launch {
-      dataSource.state.collect {
-        if (it == Ipn.State.Running) {
-          startPeriodicTargetRefresh()
-        } else {
-          refreshJob?.cancel()
-          refreshJob = null
-        }
-      }
-    }
-
-    viewModelScope.launch {
       // Map the outgoing files by their PeerId since we need to display them for each peer
       // We only need to track files which are pending send, everything else is irrelevant.
-      dataSource.outgoingFiles
-          .combine(currentTransferIDs) { outgoingFiles, ongoingIds ->
-            outgoingFiles.orEmpty().filter { it.ID in ongoingIds }
+      combine(dataSource.outgoingFiles, requests, rejected) { files, pending, errors ->
+            // Some updates omit finished files. Retain their final result until
+            // the next request or an explicit retry replaces that attempt ID.
+            transferRows(pending, _transfers.value.filter { it.Finished } + files.orEmpty(), errors)
           }
           .collect { _transfers.value = it }
     }
-
     viewModelScope.launch {
       requestedTransfers.collect {
-        // New share intent — drop tracking of any prior transfer IDs.
-        currentTransferIDs.value = emptySet()
+        requests.value = emptyMap()
+        rejected.value = emptySet()
       }
     }
   }
@@ -108,7 +126,7 @@ class TaildropViewModel(
     val total = transfers.sumOf { it.DeclaredSize }.toDouble()
     val sent = transfers.sumOf { it.Sent }.toDouble()
     if (total < 0.1) return 0.0
-    return (sent / total)
+    return (sent / total).coerceIn(0.0, 1.0)
   }
 
   // Calculates the overall state of a set of file transfers.
@@ -127,29 +145,6 @@ class TaildropViewModel(
     }
   }
 
-  // Re-polls fileTargets so the device list updates as peers come online.
-  private fun startPeriodicTargetRefresh() {
-    refreshJob?.cancel()
-    refreshJob = viewModelScope.launch {
-      while (true) {
-        loadTargets()
-        delay(refreshIntervalMs.milliseconds)
-      }
-    }
-  }
-
-  // Loads valid fileTargets from localAPI and splits into recent vs other.
-  private fun loadTargets() {
-    dataSource.loadPeers(viewModelScope) { result ->
-      result
-          .onSuccess {
-            _recentPeers.value = it.recent
-            _otherPeers.value = it.other
-          }
-          .onFailure { TSLog.e(TAG, "Error loading targets: ${it.message}") }
-    }
-  }
-
   // Commences the file transfer to the specified node iff
   fun share(node: Tailcfg.Node) {
     if (node.Online != true) {
@@ -157,18 +152,78 @@ class TaildropViewModel(
       return
     }
 
-    // Gate on an actually-in-flight transfer rather than a one-shot selection
-    // set, since requestedTransfers may not re-emit on a new intent when the
-    // share content hashes identically.
-    if (transfers.value.any { it.PeerID == node.StableID && !it.Finished }) return
+    if (requests.value.values.any { it.PeerID == node.StableID }) return
+    send(node, requestedTransfers.value.map { it.prepare(node.StableID) })
+  }
 
-    val preparedTransfers = requestedTransfers.value.map { it.prepare(node.StableID) }
-    currentTransferIDs.value += preparedTransfers.map { it.ID }
+  fun reselect(
+      peer: String,
+      id: String,
+      uri: android.net.Uri,
+      resolver: android.content.ContentResolver,
+  ) {
+    val old = requests.value[id] ?: return
+    viewModelScope.launch {
+      val matches =
+          kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                  val columns =
+                      arrayOf(
+                          android.provider.OpenableColumns.DISPLAY_NAME,
+                          android.provider.OpenableColumns.SIZE,
+                      )
+                  resolver.query(uri, columns, null, null, null)?.use { cursor ->
+                    cursor.moveToFirst() &&
+                        cursor.getString(0) == old.Name &&
+                        (old.DeclaredSize < 0 ||
+                            (!cursor.isNull(1) && cursor.getLong(1) == old.DeclaredSize))
+                  } == true
+                }
+                .getOrDefault(false)
+          }
+      if (requests.value[id] !== old) return@launch
+      val node = (_recentPeers.value + _otherPeers.value).firstOrNull { it.StableID == peer }
+      if (matches && node != null) retryFile(node, id, uri)
+      else _showDialog.value = ErrorDialogType.SHARE_FAILED
+    }
+  }
 
-    dataSource.sendFiles(node, preparedTransfers) {
-      if (it.isFailure) {
-        _showDialog.value = ErrorDialogType.SHARE_FAILED
-      }
+  fun retryFile(node: Tailcfg.Node, id: String, replacement: android.net.Uri? = null) {
+    val old = requests.value[id] ?: return
+    val current =
+        transferRows(
+            requests.value,
+            _transfers.value.filter { it.Finished } + dataSource.outgoingFiles.value.orEmpty(),
+            rejected.value,
+        )
+    if (
+        node.Online != true ||
+            state.value != Ipn.State.Running ||
+            current.none {
+              it.ID == id && it.PeerID == node.StableID && it.Finished && !it.Succeeded
+            }
+    )
+        return
+    val attempt = old.prepare(node.StableID)
+    if (replacement != null) {
+      attempt.uri = replacement
+      attempt.inlineShare = null
+    }
+    rejected.value -= id
+    send(node, listOf(attempt), id)
+  }
+
+  private fun send(node: Tailcfg.Node, files: List<Ipn.OutgoingFile>, replace: String? = null) {
+    if (files.isEmpty()) return
+    requests.value = (requests.value - replace.orEmpty()) + files.associateBy { it.ID }
+    dataSource.sendFiles(node, files) { id, result ->
+      if (result.isFailure)
+          viewModelScope.launch {
+            if (id in requests.value) {
+              rejected.value += id
+              _showDialog.value = ErrorDialogType.SHARE_FAILED
+            }
+          }
     }
   }
 
@@ -187,5 +242,20 @@ class TaildropViewModel(
     val status = transferState(files) ?: return null
     val progress = if (status == TransferState.SENDING) progress(files) else 0.0
     return PeerTransferStatus(status, progress)
+  }
+}
+
+internal fun transferRows(
+    requests: Map<String, Ipn.OutgoingFile>,
+    updates: List<Ipn.OutgoingFile>,
+    rejected: Set<String>,
+): List<Ipn.OutgoingFile> {
+  val status = updates.associateBy { it.ID }
+  return requests.values.map { file ->
+    val row = status[file.ID]?.takeIf { it.PeerID == file.PeerID }
+    when {
+      file.ID in rejected -> file.copy(Finished = true, Succeeded = false)
+      else -> row ?: file
+    }
   }
 }

@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -10,6 +17,7 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission
@@ -21,6 +29,8 @@
         android:name="android.hardware.type.pc"
         android:required="false" />
 
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+
     <!-- Signal support for Android TV -->
     <uses-feature
         android:name="android.software.leanback"
@@ -29,6 +39,12 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -36,16 +52,16 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:banner="@drawable/tv_banner"
         android:icon="@mipmap/ic_launcher"
-        android:label="Tailscale"
+        android:label="@string/app_name"
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
+        tools:targetApi="33"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.App.SplashScreen">
         <activity
             android:name="MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
-            android:label="@string/app_name"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -61,7 +77,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="tailscale" android:host="navigate" />
+                <data android:scheme="waymesh" android:host="navigate" />
             </intent-filter>
             <!-- Static app shortcuts must be attached to the LAUNCHER activity. -->
             <meta-data
@@ -69,12 +85,15 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
-        <!--
-            Transparent, no-UI trampoline that connects or disconnects the VPN. Exported so the
-            actions show up in the launcher long-press shortcut menu, Samsung Modes & Routines, and
-            can be sent from Tasker. Starting an activity (rather than IPNReceiver's broadcast)
-            reliably wakes a stopped app so connect can start the foreground VPN service.
-        -->
+        <!-- Launcher shortcuts and the widget use the private activity. -->
+        <activity
+            android:name=".LocalAutomationActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+        <!-- External integrations require the explicit, default-off opt-in in Connection controls. -->
         <activity
             android:name="AutomationActivity"
             android:exported="true"
@@ -83,8 +102,8 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
-                <action android:name="com.tailscale.ipn.CONNECT_VPN" />
-                <action android:name="com.tailscale.ipn.DISCONNECT_VPN" />
+                <action android:name="app.waymesh.android.CONNECT_VPN" />
+                <action android:name="app.waymesh.android.DISCONNECT_VPN" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -92,7 +111,6 @@
             android:name="ShareActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
-            android:label="@string/app_name"
             android:launchMode="singleTask"
             android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar"
             android:windowSoftInputMode="adjustResize">
@@ -122,31 +140,46 @@
             </intent-filter>
         </activity>
 
+        <receiver android:name=".NotificationActionReceiver" android:exported="false" />
+        <!-- Intentional cross-app API. The opt-in is checked on receipt and again in the workers. -->
         <receiver
             android:name="IPNReceiver"
+            tools:ignore="ExportedReceiver"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.tailscale.ipn.CONNECT_VPN" />
-                <action android:name="com.tailscale.ipn.DISCONNECT_VPN" />
-                <action android:name="com.tailscale.ipn.USE_EXIT_NODE" />
+                <action android:name="app.waymesh.android.CONNECT_VPN" />
+                <action android:name="app.waymesh.android.DISCONNECT_VPN" />
+                <action android:name="app.waymesh.android.USE_EXIT_NODE" />
             </intent-filter>
         </receiver>
+
+        <activity
+            android:name=".InlineShareActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <receiver
             android:name=".InlineShareActionReceiver"
             android:exported="false" />
 
-        <receiver
-            android:name=".MDMSettingsChangedReceiver"
-            android:exported="false">
+        <receiver android:name=".StatusChipReceiver" android:exported="false" />
+        <receiver android:name=".WaymeshWidget" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/waymesh_widget" />
+        </receiver>
+        <receiver android:name=".places.PlaceReceiver" android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.APPLICATION_RESTRICTIONS_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
+        <!-- The Application registers the managed-restrictions receiver at runtime. -->
+        <!-- A configured VPN qualifies for systemExempted without an exact alarm permission. -->
         <service
             android:name=".IPNService"
             android:exported="false"
+            tools:ignore="ForegroundServicePermission"
             android:foregroundServiceType="systemExempted"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
@@ -155,12 +188,13 @@
         </service>
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
+            tools:ignore="ForegroundServicePermission"
             android:foregroundServiceType="systemExempted"
             tools:node="merge" />
         <service
             android:name=".QuickToggleService"
             android:exported="true"
-            android:icon="@drawable/ic_tile"
+            android:icon="@drawable/waymesh_mark"
             android:label="@string/tile_name"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

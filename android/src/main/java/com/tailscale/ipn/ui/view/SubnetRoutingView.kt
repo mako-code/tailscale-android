@@ -67,20 +67,16 @@ fun SubnetRoutingView(
           ),
       openSubnetRouter = { uriHandler.openUri(SUBNET_ROUTERS_KB_URL) },
       onErrorDismissed = subnetRoutingViewModel::onErrorDismissed,
-      toggleUseSubnets = {
-        LoadingIndicator.start()
-        try {
-          subnetRoutingViewModel.toggleUseSubnets()
-        } finally {
-          LoadingIndicator.stop()
-        }
-      },
+      toggleUseSubnets = subnetRoutingViewModel::toggleUseSubnets,
       startEditingRoute = subnetRoutingViewModel::startEditingRoute,
       deleteRoute = subnetRoutingViewModel::deleteRoute,
       onBack = backToSettings,
       isTv = AndroidTVUtil.isAndroidTV(),
   )
 
+  if (subnetRoutingViewModel.saving.collectAsStateWithLifecycle().value) {
+    Dialog(onDismissRequest = {}) { androidx.compose.material3.CircularProgressIndicator() }
+  }
   if (isPresentingDialog) {
     Dialog(onDismissRequest = { subnetRoutingViewModel.stopEditingRoute() }) {
       Card {
@@ -141,34 +137,38 @@ private fun SubnetRoutingScreen(
             )
           }
         }
+        if (!isTv) item("art") { com.tailscale.ipn.ui.components.NetworkHero(R.drawable.wm_route) }
         item("subnetsToggle") {
-          ListItemSwitch(
-              R.string.use_tailscale_subnets,
-              isOn = state.useSubnets,
-              onToggle = toggleUseSubnets,
-          )
-        }
-        item("subtitle") {
-          ListItem(
-              headlineContent = {
-                Text(
-                    stringResource(R.string.use_tailscale_subnets_subtitle),
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-              }
-          )
+          SettingsGroup() {
+            ListItemSwitch(
+                R.string.use_tailscale_subnets,
+                isOn = state.useSubnets,
+                onToggle = toggleUseSubnets,
+            )
+
+            ListItem(
+                headlineContent = {
+                  Text(
+                      stringResource(R.string.use_tailscale_subnets_subtitle),
+                      modifier = Modifier.padding(bottom = 8.dp),
+                  )
+                }
+            )
+          }
         }
         item("divider0") { Lists.SectionDivider() }
         item(key = "header") {
-          Lists.MutedHeader(stringResource(R.string.advertised_routes))
-          ListItem(
-              headlineContent = {
-                Text(
-                    stringResource(R.string.run_as_subnet_router_header),
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
-              }
-          )
+          SettingsGroup() {
+            Lists.MutedHeader(stringResource(R.string.advertised_routes))
+            ListItem(
+                headlineContent = {
+                  Text(
+                      stringResource(R.string.run_as_subnet_router_header),
+                      modifier = Modifier.padding(vertical = 8.dp),
+                  )
+                }
+            )
+          }
         }
 
         itemsWithDividers(state.subnetRoutes, key = { it }) { route ->
@@ -181,16 +181,17 @@ private fun SubnetRoutingScreen(
         }
 
         item("addNewRoute") {
-          Lists.ItemDivider()
-          ListItem(
-              headlineContent = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Icon(Icons.Outlined.Add, contentDescription = null)
-                  Text(stringResource(R.string.add_new_route))
-                }
-              },
-              modifier = Modifier.clickable { startEditingRoute("") },
-          )
+          SettingsGroup(spaced = true) {
+            ListItem(
+                headlineContent = {
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.Add, contentDescription = null)
+                    Text(stringResource(R.string.add_new_route))
+                  }
+                },
+                modifier = Modifier.clickable { startEditingRoute("") },
+            )
+          }
         }
       }
     }

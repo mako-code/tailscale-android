@@ -14,6 +14,22 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class BrowserLoginTest {
   @Test
+  fun temporaryServiceEndsOnFailureOrTimeoutButNotBrowserHandoff() = runTest {
+    var releases = 0
+    val login = BrowserLogin(this, onAbandoned = { releases++ })
+    login.start { it(Result.success(Unit)) }
+    login.finish()
+    advanceUntilIdle()
+    assertEquals(0, releases)
+    login.start { it(Result.failure(Exception())) }
+    advanceUntilIdle()
+    assertEquals(1, releases)
+    login.start { it(Result.success(Unit)) }
+    advanceUntilIdle()
+    assertEquals(2, releases)
+  }
+
+  @Test
   fun ignoresDuplicateTapsUntilHandoff() = runTest {
     val login = BrowserLogin(this)
     login.start { it(Result.success(Unit)) }

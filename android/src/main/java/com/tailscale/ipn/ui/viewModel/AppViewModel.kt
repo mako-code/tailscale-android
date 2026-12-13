@@ -4,23 +4,18 @@
 package com.tailscale.ipn.ui.viewModel
 
 import android.app.Application
-import android.net.Uri
 import android.net.VpnService
 import android.util.Log
-import androidx.activity.result.ActivityResultLauncher
-import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.tailscale.ipn.App
 import com.tailscale.ipn.util.ShareFileHelper
 import com.tailscale.ipn.util.TSLog
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 class AppViewModelFactory(val application: Application, private val taildropPrompt: Flow<Unit>) :
@@ -54,9 +49,10 @@ class AppViewModel(application: Application, private val taildropPrompt: Flow<Un
   val _vpnActive = MutableStateFlow(false)
   val vpnActive: StateFlow<Boolean> = _vpnActive
   // Select Taildrop directory
-  var directoryPickerLauncher: ActivityResultLauncher<Uri?>? = null
-  private val _triggerDirectoryPicker = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-  val triggerDirectoryPicker: SharedFlow<Unit> = _triggerDirectoryPicker
+  // A transfer can arrive while there is no Activity to collect a prompt.
+  private val directoryRequests =
+      kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+  val triggerDirectoryPicker = directoryRequests.receiveAsFlow()
   val TAG = "AppViewModel"
 
   init {
@@ -74,7 +70,7 @@ class AppViewModel(application: Application, private val taildropPrompt: Flow<Un
   }
 
   fun requestDirectoryPicker() {
-    _triggerDirectoryPicker.tryEmit(Unit)
+    directoryRequests.trySend(Unit)
   }
 
   private fun prepareVpn() {
@@ -91,23 +87,12 @@ class AppViewModel(application: Application, private val taildropPrompt: Flow<Un
     }
   }
 
-  fun checkIfTaildropDirectorySelected() {
-    val app = App.get()
-    val storedUri = app.getStoredDirectoryUri()
-    if (ShareFileHelper.hasValidTaildropDir()) {
-      return
-    }
-
-    val documentFile = storedUri?.let { DocumentFile.fromTreeUri(app, it) }
-    if (documentFile == null || !documentFile.exists() || !documentFile.canWrite()) {
-      TSLog.d(
-          "MainViewModel",
-          "Stored directory URI is invalid or inaccessible; launching directory picker.",
-      )
-      viewModelScope.launch { requestDirectoryPicker() }
-    } else {
-      TSLog.d("MainViewModel", "Using stored directory URI: $storedUri")
-    }
+  private suspend fun checkIfTaildropDirectorySelected() {
+    val valid =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          ShareFileHelper.hasValidTaildropDir()
+        }
+    if (!valid) requestDirectoryPicker()
   }
 
   fun setVpnActive(isActive: Boolean) {

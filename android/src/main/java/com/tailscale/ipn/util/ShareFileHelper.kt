@@ -6,14 +6,17 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.notifier.TaildropNotifier
 import com.tailscale.ipn.ui.util.InputStreamAdapter
 import com.tailscale.ipn.ui.util.OutputStreamAdapter
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -26,7 +29,18 @@ import kotlinx.coroutines.runBlocking
 import libtailscale.Libtailscale
 import org.json.JSONObject
 
-data class SafFile(val fd: Int, val uri: String)
+// Providers may report UNKNOWN_LENGTH, or even an incorrect length. Never let a
+// notification preview read an entire large transfer into the process heap.
+internal fun InputStream.readPreview(limit: Int): ByteArray? {
+  val buffer = ByteArray(minOf(limit + 1, 8192))
+  val out = ByteArrayOutputStream(buffer.size)
+  while (true) {
+    val bytes = read(buffer, 0, minOf(buffer.size, limit + 1 - out.size()))
+    if (bytes < 0) return out.toByteArray()
+    if (bytes == 0 || bytes > limit - out.size()) return null
+    out.write(buffer, 0, bytes)
+  }
+}
 
 object ShareFileHelper : libtailscale.ShareFileHelper {
   // Cap on reading a received file back to decode it for the notification preview.
@@ -49,9 +63,6 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
     TSLog.d("ShareFileHelper", "init ShareFileHelper with savedUri: $savedUri")
   }
 
-  // A simple data class that holds a SAF OutputStream along with its URI.
-  data class SafStream(val uri: String, val stream: OutputStream)
-
   val taildropPrompt = MutableSharedFlow<Unit>(replay = 1)
 
   fun observeTaildropPrompt(): Flow<Unit> = taildropPrompt
@@ -59,7 +70,7 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   @Volatile private var directoryReady: CompletableDeferred<Unit>? = null
 
   fun hasValidTaildropDir(): Boolean {
-    val uri = savedUri?.let(Uri::parse) ?: return false
+    val uri = savedUri?.toUri() ?: return false
 
     // Only SAF tree URIs are supported
     if (uri.scheme != "content") {
@@ -68,7 +79,12 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
     }
 
     val context = appContext ?: return false
-    val docFile = DocumentFile.fromTreeUri(context, uri)
+    val docFile =
+        try {
+          DocumentFile.fromTreeUri(context, uri)
+        } catch (_: IllegalArgumentException) {
+          null
+        }
 
     if (docFile == null || !docFile.exists() || !docFile.canWrite()) {
       TSLog.w("ShareFileHelper", "Stored taildrop URI is invalid or inaccessible: $uri")
@@ -79,26 +95,27 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   }
 
   private suspend fun waitUntilTaildropDirReady() {
-    if (!hasValidTaildropDir()) {
-      if (directoryReady?.isActive != true) {
-        directoryReady = CompletableDeferred()
-        scope?.launch { taildropPrompt.emit(Unit) }
-      }
-      directoryReady?.await()
+    val root = savedUri
+    if (hasValidTaildropDir()) return
+    val gate =
+        synchronized(this) {
+          if (savedUri != root) return
+          directoryReady?.takeIf { it.isActive }
+              ?: CompletableDeferred<Unit>().also {
+                directoryReady = it
+                scope?.launch { taildropPrompt.emit(Unit) }
+              }
+        }
+    if (kotlinx.coroutines.withTimeoutOrNull(120_000L) { gate.await() } == null) {
+      synchronized(this) { if (directoryReady === gate) directoryReady = null }
+      throw IOException("Timed out waiting for a Taildrop folder")
     }
   }
 
-  // A helper function that opens or creates a SafStream for a given file.
-  private fun openSafFileOutputStream(fileName: String): Pair<String, OutputStream?> {
-    val context = appContext ?: return "" to null
-    val dirUri = savedUri ?: return "" to null
-    val dir = DocumentFile.fromTreeUri(context, Uri.parse(dirUri)) ?: return "" to null
-    val file =
-        dir.findFile(fileName)
-            ?: dir.createFile("application/octet-stream", fileName)
-            ?: return "" to null
-    val os = context.contentResolver.openOutputStream(file.uri, "rw")
-    return file.uri.toString() to os
+  @Synchronized
+  fun cancelDirectoryPicker() {
+    directoryReady?.completeExceptionally(IOException("No writable Taildrop folder selected"))
+    directoryReady = null
   }
 
   @Throws(IOException::class)
@@ -106,7 +123,7 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
     val ctx = appContext ?: throw IOException("App context not initialized")
     val dirUri = savedUri ?: throw IOException("No directory URI")
     val dir =
-        DocumentFile.fromTreeUri(ctx, Uri.parse(dirUri))
+        DocumentFile.fromTreeUri(ctx, dirUri.toUri())
             ?: throw IOException("Invalid tree URI: $dirUri")
     val file =
         dir.findFile(fileName)
@@ -115,9 +132,15 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
     val pfd =
         ctx.contentResolver.openFileDescriptor(file.uri, "rw")
             ?: throw IOException("Failed to open file descriptor for ${file.uri}")
-    val fos = FileOutputStream(pfd.fileDescriptor)
-    if (offset != 0L) fos.channel.position(offset) else fos.channel.truncate(0)
-    return file.uri.toString() to SeekableOutputStream(fos, pfd)
+    try {
+      val fos = FileOutputStream(pfd.fileDescriptor)
+      // A resumed transfer may replace a longer partial file.
+      fos.channel.truncate(offset).position(offset)
+      return file.uri.toString() to SeekableOutputStream(fos, pfd)
+    } catch (e: Exception) {
+      pfd.close()
+      throw e
+    }
   }
 
   private val currentUri = ConcurrentHashMap<String, String>()
@@ -133,17 +156,16 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   @Throws(IOException::class)
   override fun getFileURI(fileName: String): String {
     runBlocking { waitUntilTaildropDirReady() }
-    currentUri[fileName]?.let {
+    currentUri.remove(fileName)?.let {
       return it
     }
     val ctx = appContext ?: throw IOException("App context not initialized")
     val dirStr = savedUri ?: throw IOException("No saved directory URI")
     val dir =
-        DocumentFile.fromTreeUri(ctx, Uri.parse(dirStr))
+        DocumentFile.fromTreeUri(ctx, dirStr.toUri())
             ?: throw IOException("Invalid tree URI: $dirStr")
     val file = dir.findFile(fileName) ?: throw IOException("File not found: $fileName")
     val uri = file.uri.toString()
-    currentUri[fileName] = uri
     return uri
   }
 
@@ -151,9 +173,9 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   override fun renameFile(oldPath: String, targetName: String): String {
     val ctx = appContext ?: throw IOException("not initialized")
     val dirUri = savedUri ?: throw IOException("directory not set")
-    val srcUri = Uri.parse(oldPath)
+    val srcUri = oldPath.toUri()
     val dir =
-        DocumentFile.fromTreeUri(ctx, Uri.parse(dirUri))
+        DocumentFile.fromTreeUri(ctx, dirUri.toUri())
             ?: throw IOException("cannot open dir $dirUri")
 
     var finalName = targetName
@@ -165,37 +187,39 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
       }
     }
 
-    try {
-      DocumentsContract.renameDocument(ctx.contentResolver, srcUri, finalName)?.also { newUri ->
-        runCatching { ctx.contentResolver.delete(srcUri, null, null) }
-        cleanupPartials(dir, targetName)
-        maybeNotifyInlineShare(ctx, newUri.toString(), targetName)
-        return newUri.toString()
-      }
-    } catch (e: Exception) {
-      TSLog.w(
-          "renameFile",
-          "renameDocument fallback triggered for $srcUri -> $finalName: ${e.message}",
-      )
+    // A provider can rename in place and return the same URI. Deleting the
+    // old URI after a successful rename would then delete the received file.
+    val renamed =
+        try {
+          DocumentsContract.renameDocument(ctx.contentResolver, srcUri, finalName)
+        } catch (e: Exception) {
+          TSLog.w("renameFile", "renameDocument fallback: ${e.message}")
+          null
+        }
+    if (renamed != null) {
+      runCatching { maybeNotifyInlineShare(ctx, renamed.toString(), targetName) }
+      return renamed.toString()
     }
 
     val dest =
         dir.createFile("application/octet-stream", finalName)
             ?: throw IOException("createFile failed for $finalName")
 
-    ctx.contentResolver.openInputStream(srcUri).use { inp ->
-      ctx.contentResolver.openOutputStream(dest.uri, "w").use { out ->
-        if (inp == null || out == null) {
-          dest.delete()
-          throw IOException("Unable to open output stream for URI: ${dest.uri}")
+    try {
+      ctx.contentResolver.openInputStream(srcUri).use { inp ->
+        ctx.contentResolver.openOutputStream(dest.uri, "w").use { out ->
+          if (inp == null || out == null) {
+            throw IOException("Unable to open output stream for URI: ${dest.uri}")
+          }
+          inp.copyTo(out)
         }
-        inp.copyTo(out)
       }
+    } catch (e: Exception) {
+      dest.delete()
+      throw e
     }
-
     ctx.contentResolver.delete(srcUri, null, null)
-    cleanupPartials(dir, targetName)
-    maybeNotifyInlineShare(ctx, dest.uri.toString(), targetName)
+    runCatching { maybeNotifyInlineShare(ctx, dest.uri.toString(), targetName) }
     return dest.uri.toString()
   }
 
@@ -203,14 +227,18 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   // and inbox entry on top. Anything unreadable or undecodable just stays a plain file.
   private fun maybeNotifyInlineShare(ctx: Context, uri: String, targetName: String) {
     if (!InlineShare.matches(targetName)) return
-    val parsed = runCatching { Uri.parse(uri) }.getOrNull() ?: return
+    val parsed = runCatching { uri.toUri() }.getOrNull() ?: return
     val size = runCatching { lengthOfUri(ctx, parsed) }.getOrDefault(-1L)
     if (size > MAX_INLINE_SHARE_BYTES) {
       TSLog.w("ShareFileHelper", "inline share $targetName too large to decode ($size bytes)")
       return
     }
     val bytes =
-        runCatching { ctx.contentResolver.openInputStream(parsed)?.use { it.readBytes() } }
+        runCatching {
+          ctx.contentResolver.openInputStream(parsed)?.use {
+            it.readPreview(MAX_INLINE_SHARE_BYTES)
+          }
+        }
             .onFailure { TSLog.w("ShareFileHelper", "inline share read failed: $it") }
             .getOrNull() ?: return
     val share =
@@ -227,19 +255,9 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   private fun lengthOfUri(ctx: Context, uri: Uri): Long =
       ctx.contentResolver.openAssetFileDescriptor(uri, "r").use { it?.length ?: -1 }
 
-  // delete any stray “.partial” files for this base name
-  private fun cleanupPartials(dir: DocumentFile, base: String) {
-    for (child in dir.listFiles()) {
-      val n = child.name ?: continue
-      if (n.endsWith(".partial") && n.contains(base, ignoreCase = false)) {
-        child.delete()
-      }
-    }
-  }
-
   @Throws(IOException::class)
   override fun deleteFile(uri: String) {
-    val parsed = Uri.parse(uri)
+    val parsed = uri.toUri()
     // Cache-dir plain files; SAF can't resolve them.
     if (parsed.scheme == "file") {
       parsed.path?.let { File(it).delete() }
@@ -260,7 +278,7 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
     val context = appContext ?: throw IOException("app context not initialized")
     val dirUri = savedUri ?: throw IOException("SAF URI not initialized")
     val dir =
-        DocumentFile.fromTreeUri(context, Uri.parse(dirUri))
+        DocumentFile.fromTreeUri(context, dirUri.toUri())
             ?: throw IOException("could not resolve SAF root")
     val file =
         dir.findFile(fileName) ?: throw IOException("file \"$fileName\" not found in SAF directory")
@@ -268,10 +286,6 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
     val size = file.length()
     val modTime = file.lastModified()
     return """{"name":${JSONObject.quote(name)},"size":$size,"modTime":$modTime}"""
-  }
-
-  private fun jsonEscape(s: String): String {
-    return JSONObject.quote(s)
   }
 
   fun generateNewFilename(filename: String): String {
@@ -285,7 +299,7 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   fun listPartialFiles(suffix: String): Array<String> {
     val context = appContext ?: return emptyArray()
     val rootUri = savedUri ?: return emptyArray()
-    val dir = DocumentFile.fromTreeUri(context, Uri.parse(rootUri)) ?: return emptyArray()
+    val dir = DocumentFile.fromTreeUri(context, rootUri.toUri()) ?: return emptyArray()
     return dir.listFiles()
         .filter { it.name?.endsWith(suffix) == true }
         .mapNotNull { it.name }
@@ -295,10 +309,7 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   @Throws(IOException::class)
   override fun listFilesJSON(suffix: String): String {
     val list = listPartialFiles(suffix)
-    if (list.isEmpty()) {
-      throw IOException("no files found matching suffix \"$suffix\"")
-    }
-    return list.joinToString(prefix = "[\"", separator = "\",\"", postfix = "\"]")
+    return org.json.JSONArray(list).toString()
   }
 
   @Throws(IOException::class)
@@ -306,14 +317,11 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
     val context = appContext ?: throw IOException("app context not initialized")
     val rootUri = savedUri ?: throw IOException("SAF URI not initialized")
     val dir =
-        DocumentFile.fromTreeUri(context, Uri.parse(rootUri))
+        DocumentFile.fromTreeUri(context, rootUri.toUri())
             ?: throw IOException("could not open SAF root")
-    val suffix = name.substringAfterLast('.', ".$name")
-    val file =
-        dir.listFiles().firstOrNull {
-          val fname = it.name ?: return@firstOrNull false
-          fname.endsWith(suffix, ignoreCase = false)
-        } ?: throw IOException("no file ending with \"$suffix\" in SAF directory")
+    // Taildrop supplies the complete partial name, including the sending
+    // device ID. Matching only ".partial" could resume another transfer.
+    val file = dir.findFile(name) ?: throw IOException("File not found: $name")
     val inStream =
         context.contentResolver.openInputStream(file.uri)
             ?: throw IOException("openInputStream returned null for ${file.uri}")
@@ -321,7 +329,9 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
   }
 
   // Publishes the root before waking waiters, so a resumed transfer never sees the old one.
+  @Synchronized
   fun setUri(uri: String) {
+    currentUri.clear()
     savedUri = uri
     directoryReady?.takeIf { !it.isCompleted }?.complete(Unit)
   }
@@ -347,8 +357,11 @@ object ShareFileHelper : libtailscale.ShareFileHelper {
           fos.flush()
           fos.fd.sync() // blocks until data + metadata are durable
         } finally {
-          fos.close()
-          pfd.close()
+          try {
+            fos.close()
+          } finally {
+            pfd.close()
+          }
         }
       }
     }

@@ -7,8 +7,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.tailscale.ipn.R
 
@@ -34,7 +34,7 @@ object InlineShareConsumer {
 
   private fun consumeUrl(context: Context, share: PendingInlineShare): Boolean {
     val uri = runCatching {
-      Uri.parse(share.content)
+      share.content.toUri()
     }
         .getOrNull()
         ?.takeIf { !it.scheme.isNullOrEmpty() }
@@ -43,7 +43,7 @@ object InlineShareConsumer {
       deleteSavedFile(context, share)
       return true
     }
-    TSLog.w(TAG, "openUrl failed for ${share.content}")
+    TSLog.w(TAG, "Could not open shared URL")
     return copyToClipboard(context, share.content) || openSavedFile(context, share)
   }
 
@@ -55,7 +55,7 @@ object InlineShareConsumer {
     }
     // setPrimaryClip is a binder call: it throws on oversized payloads.
     return runCatching {
-      cm.setPrimaryClip(ClipData.newPlainText("Tailscale", content))
+      cm.setPrimaryClip(ClipData.newPlainText("Waymesh", content))
       Toast.makeText(context, R.string.taildrop_copied_to_clipboard, Toast.LENGTH_SHORT).show()
     }
         .onFailure { TSLog.w(TAG, "copyToClipboard failed: $it") }
@@ -63,7 +63,7 @@ object InlineShareConsumer {
   }
 
   private fun openSavedFile(context: Context, share: PendingInlineShare): Boolean {
-    val uri = share.uri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return false
+    val uri = share.uri?.let { runCatching { it.toUri() }.getOrNull() } ?: return false
     val intent =
         Intent(Intent.ACTION_VIEW).apply {
           setDataAndType(uri, "text/plain")
@@ -75,7 +75,7 @@ object InlineShareConsumer {
   }
 
   private fun deleteSavedFile(context: Context, share: PendingInlineShare) {
-    val uri = share.uri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return
+    val uri = share.uri?.let { runCatching { it.toUri() }.getOrNull() } ?: return
     runCatching { DocumentFile.fromSingleUri(context, uri)?.delete() }
         .onFailure { TSLog.w(TAG, "deleteSavedFile failed: $it") }
   }

@@ -13,11 +13,18 @@ import kotlinx.coroutines.flow.StateFlow
 class BugReportViewModel : ViewModel() {
   val bugReportID: StateFlow<String> = MutableStateFlow("")
 
-  init {
+  val failed = MutableStateFlow(false)
+
+  val loading = MutableStateFlow(false)
+
+  fun retry() {
+    if (!loading.compareAndSet(false, true)) return
+    failed.value = false
     Client(viewModelScope).bugReportId { result ->
+      loading.value = false
       result
-          .onSuccess { bugReportID.set(it.trim()) }
-          .onFailure { bugReportID.set("(Error fetching ID)") }
+          .onSuccess { if (it.isBlank()) failed.value = true else bugReportID.set(it.trim()) }
+          .onFailure { failed.value = true }
     }
   }
 }

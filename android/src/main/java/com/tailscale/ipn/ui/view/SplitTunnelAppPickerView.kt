@@ -3,191 +3,213 @@
 
 package com.tailscale.ipn.ui.view
 
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.tailscale.ipn.App
 import com.tailscale.ipn.R
-import com.tailscale.ipn.ui.components.DropdownMenuItem
 import com.tailscale.ipn.ui.components.Header
 import com.tailscale.ipn.ui.util.AndroidTVUtil
-import com.tailscale.ipn.ui.util.Lists
-import com.tailscale.ipn.ui.util.set
 import com.tailscale.ipn.ui.viewModel.SplitTunnelAppPickerViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SplitTunnelAppPickerView(
     backToSettings: () -> Unit,
     model: SplitTunnelAppPickerViewModel = viewModel(),
 ) {
-  val installedApps by model.installedApps.collectAsState()
-  val selectedPackageNames by model.selectedPackageNames.collectAsState()
-  val allowSelected by model.allowSelected.collectAsState()
-  val builtInDisallowedPackageNames: List<String> = App.get().builtInDisallowedPackageNames
-  val mdmIncludedPackages by model.mdmIncludedPackages.collectAsState()
-  val mdmExcludedPackages by model.mdmExcludedPackages.collectAsState()
-  val showHeaderMenu by model.showHeaderMenu.collectAsState()
-  val showSwitchDialog by model.showSwitchDialog.collectAsState()
-  val iconSize = 40.dp
-  val iconSizePx = with(LocalDensity.current) { iconSize.roundToPx() }
-
-  if (showSwitchDialog) {
-    SwitchAlertDialog(
-        allowSelected = allowSelected,
-        onConfirm = {
-          model.showSwitchDialog.set(false)
-          model.performSelectionSwitch()
-        },
-        onDismiss = { model.showSwitchDialog.set(false) },
-    )
-  }
-
+  val apps by model.installedApps.collectAsStateWithLifecycle()
+  val rules by model.rules.collectAsStateWithLifecycle()
+  val included by model.mdmIncludedPackages.collectAsStateWithLifecycle()
+  val excluded by model.mdmExcludedPackages.collectAsStateWithLifecycle()
+  val managed = !included.value.isNullOrEmpty() || !excluded.value.isNullOrEmpty()
+  val dirty = !managed && model.changed(rules)
+  var query by rememberSaveable { mutableStateOf("") }
+  var selectedOnly by rememberSaveable { mutableStateOf(false) }
+  var confirmSwitch by rememberSaveable { mutableStateOf(false) }
+  var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+  val leave: () -> Unit = { if (dirty) confirmDiscard = true else backToSettings() }
+  BackHandler(enabled = dirty, onBack = leave)
+  if (confirmSwitch)
+      SwitchAlertDialog(
+          rules.include,
+          {
+            model.changeMode()
+            confirmSwitch = false
+            selectedOnly = false
+            query = ""
+          },
+          { confirmSwitch = false },
+      )
+  if (confirmDiscard)
+      AlertDialog(
+          title = { Text(stringResource(R.string.wm_discard_question)) },
+          onDismissRequest = { confirmDiscard = false },
+          confirmButton = {
+            TextButton(
+                onClick = {
+                  confirmDiscard = false
+                  backToSettings()
+                }
+            ) {
+              Text(stringResource(R.string.wm_discard))
+            }
+          },
+          dismissButton = {
+            TextButton(onClick = { confirmDiscard = false }) {
+              Text(stringResource(R.string.cancel))
+            }
+          },
+      )
   Scaffold(
       topBar = {
         Header(
             titleRes = R.string.split_tunneling,
-            onBack = backToSettings,
+            onBack = leave,
             isTv = AndroidTVUtil.isAndroidTV(),
-            actions = {
-              Row {
-                FusMenu(viewModel = model, onSwitchClick = { model.showSwitchDialog.set(true) })
-                IconButton(onClick = { model.showHeaderMenu.set(!showHeaderMenu) }) {
-                  Icon(Icons.Default.MoreVert, "menu")
-                }
-              }
-            },
         )
-      },
-  ) { innerPadding ->
-    LazyColumn(modifier = Modifier.padding(innerPadding)) {
-      if (mdmExcludedPackages.value?.isNotEmpty() == true) {
-        item("mdmExcludedNotice") {
-          ListItem(
-              headlineContent = {
-                Text(stringResource(R.string.certain_apps_are_not_routed_via_tailscale))
-              }
-          )
-        }
-      } else if (mdmIncludedPackages.value?.isNotEmpty() == true) {
-        item("mdmIncludedNotice") {
-          ListItem(
-              headlineContent = {
-                Text(stringResource(R.string.only_specific_apps_are_routed_via_tailscale))
-              }
-          )
-        }
-      } else {
-        item("header") {
-          ListItem(
-              headlineContent = {
+      }
+  ) { padding ->
+    Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
+      if (managed) {
+        Text(
+            stringResource(
+                if (!excluded.value.isNullOrEmpty())
+                    R.string.certain_apps_are_not_routed_via_tailscale
+                else R.string.only_specific_apps_are_routed_via_tailscale
+            ),
+            Modifier.padding(20.dp),
+        )
+        return@Column
+      }
+      val checked =
+          remember(rules) { if (rules.include) rules.packages else rules.packages + model.locked }
+      val count = remember(apps, checked) { apps.orEmpty().count { it.packageName in checked } }
+      val results =
+          remember(apps, checked, query, selectedOnly) {
+            val term = query.trim()
+            apps.orEmpty().filter {
+              (!selectedOnly || it.packageName in checked) &&
+                  (it.name.contains(term, true) || it.packageName.contains(term, true))
+            }
+          }
+      LazyColumn(
+          Modifier.weight(1f),
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+      ) {
+        item {
+          Surface(
+              shape = RoundedCornerShape(22.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+          ) {
+            Column(Modifier.padding(16.dp)) {
+              Text(
+                  stringResource(
+                      if (rules.include) R.string.count_included_apps
+                      else R.string.count_excluded_apps,
+                      count,
+                  ),
+                  style = MaterialTheme.typography.titleMedium,
+              )
+              Text(
+                  stringResource(
+                      if (rules.include) R.string.selected_apps_will_access_tailscale
+                      else
+                          R.string
+                              .selected_apps_will_access_the_internet_directly_without_using_tailscale
+                  ),
+                  Modifier.padding(top = 6.dp),
+                  style = MaterialTheme.typography.bodyMedium,
+              )
+              TextButton(onClick = { confirmSwitch = true }) {
                 Text(
                     stringResource(
-                        if (allowSelected) R.string.selected_apps_will_access_tailscale
-                        else
-                            R.string
-                                .selected_apps_will_access_the_internet_directly_without_using_tailscale
+                        if (rules.include) R.string.switch_to_select_to_exclude
+                        else R.string.switch_to_select_to_include
                     )
                 )
               }
-          )
-        }
-        item("resolversHeader") {
-          Lists.SectionDivider(
-              stringResource(
-                  if (allowSelected) R.string.count_included_apps else R.string.count_excluded_apps,
-                  selectedPackageNames.count(),
-              )
-          )
-        }
-        if (installedApps.isEmpty()) {
-          item("spinner") {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-              CircularProgressIndicator(
-                  modifier = Modifier.width(64.dp),
-                  color = MaterialTheme.colorScheme.secondary,
-                  trackColor = MaterialTheme.colorScheme.surfaceVariant,
-              )
             }
           }
-        } else {
-          items(installedApps, key = { it.packageName }) { app ->
-            val icon =
-                remember(app.packageName, iconSizePx) {
-                  model.installedAppsManager.packageManager
-                      .getApplicationIcon(app.packageName)
-                      .toBitmap(width = iconSizePx, height = iconSizePx)
-                      .asImageBitmap()
-                }
-
-            ListItem(
-                headlineContent = { Text(app.name, fontWeight = FontWeight.SemiBold) },
-                leadingContent = {
-                  Image(
-                      bitmap = icon,
-                      contentDescription = null,
-                      modifier = Modifier.size(iconSize),
-                  )
-                },
-                supportingContent = {
-                  Text(
-                      app.packageName,
-                      color = MaterialTheme.colorScheme.secondary,
-                      fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                      letterSpacing = MaterialTheme.typography.bodySmall.letterSpacing,
-                  )
-                },
-                trailingContent = {
-                  Checkbox(
-                      checked = selectedPackageNames.contains(app.packageName),
-                      enabled = !builtInDisallowedPackageNames.contains(app.packageName),
-                      onCheckedChange = { checked ->
-                        if (checked) {
-                          model.select(packageName = app.packageName)
-                        } else {
-                          model.deselect(packageName = app.packageName)
-                        }
-                      },
-                  )
-                },
-            )
-            Lists.ItemDivider()
-          }
+          OutlinedTextField(
+              query,
+              { query = it },
+              Modifier.fillMaxWidth().padding(top = 12.dp),
+              singleLine = true,
+              shape = RoundedCornerShape(20.dp),
+              placeholder = { Text(stringResource(R.string.wm_search_apps)) },
+              trailingIcon =
+                  if (query.isEmpty()) null
+                  else {
+                    {
+                      IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Filled.Clear, stringResource(R.string.wm_search_clear))
+                      }
+                    }
+                  },
+          )
+          FilterChip(
+              selectedOnly,
+              { selectedOnly = !selectedOnly },
+              { Text(stringResource(R.string.wm_selected)) },
+          )
+          if (apps == null) CircularProgressIndicator()
+          else if (results.isEmpty()) Text(stringResource(R.string.wm_no_apps))
+        }
+        items(results, key = { it.packageName }) { app ->
+          val enabled = app.packageName !in model.locked
+          val selected = app.packageName in checked
+          ListItem(
+              modifier =
+                  Modifier.toggleable(selected, enabled = enabled, role = Role.Checkbox) {
+                    model.toggle(app.packageName)
+                  },
+              headlineContent = { Text(app.name) },
+              supportingContent = {
+                Text(
+                    if (enabled) app.packageName else stringResource(R.string.wm_always_excluded),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+              },
+              leadingContent = {
+                PackageIcon(model.installedAppsManager.packageManager, app.packageName)
+              },
+              trailingContent = { Checkbox(selected, onCheckedChange = null, enabled = enabled) },
+          )
+        }
+      }
+      if (dirty) {
+        if (!rules.valid)
+            Text(stringResource(R.string.wm_select_one), Modifier.padding(horizontal = 20.dp))
+        Button(
+            onClick = {
+              model.save()
+              backToSettings()
+            },
+            enabled = rules.valid,
+            modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 50.dp),
+        ) {
+          Text(stringResource(R.string.wm_apply))
         }
       }
     }
@@ -195,27 +217,20 @@ fun SplitTunnelAppPickerView(
 }
 
 @Composable
-fun FusMenu(viewModel: SplitTunnelAppPickerViewModel, onSwitchClick: (() -> Unit)) {
-  val expanded by viewModel.showHeaderMenu.collectAsState()
-  val allowSelected by viewModel.allowSelected.collectAsState()
-
-  DropdownMenu(
-      expanded = expanded,
-      onDismissRequest = { viewModel.showHeaderMenu.set(false) },
-      modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer),
-  ) {
-    DropdownMenuItem(
-        onClick = {
-          viewModel.showHeaderMenu.set(false)
-          onSwitchClick()
-        },
-        text =
-            stringResource(
-                if (allowSelected) R.string.switch_to_select_to_exclude
-                else R.string.switch_to_select_to_include
-            ),
-    )
-  }
+private fun PackageIcon(manager: PackageManager, name: String) {
+  val px = with(LocalDensity.current) { 36.dp.roundToPx() }
+  val bitmap by
+      produceState<ImageBitmap?>(null, name, px) {
+        value =
+            withContext(Dispatchers.IO) {
+              try {
+                manager.getApplicationIcon(name).toBitmap(px, px).asImageBitmap()
+              } catch (_: PackageManager.NameNotFoundException) {
+                null
+              } // Uninstalled while scrolling.
+            }
+      }
+  Box(Modifier.size(36.dp)) { bitmap?.let { Image(it, null, Modifier.fillMaxSize()) } }
 }
 
 @Composable

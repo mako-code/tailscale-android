@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -22,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +31,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.viewModel.PendingTaildropViewModel
 import com.tailscale.ipn.util.InlineShare
@@ -39,7 +40,7 @@ import com.tailscale.ipn.util.InlineShare
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InlineShareListSheet(viewModel: PendingTaildropViewModel) {
-  val items by viewModel.pendingItems.collectAsState()
+  val items by viewModel.pendingItems.collectAsStateWithLifecycle()
   val context = LocalContext.current
 
   Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
@@ -60,16 +61,14 @@ fun InlineShareListSheet(viewModel: PendingTaildropViewModel) {
     HorizontalDivider()
 
     LazyColumn {
-      items.forEachIndexed { index, item ->
-        item(key = item.id) {
-          PendingItemRow(
-              item = item,
-              onConsume = { viewModel.consume(context, item) },
-              onDismiss = { viewModel.dismiss(context, item) },
-              onOpenFolder = { viewModel.openTaildropFolder(context) },
-          )
-          if (index < items.size - 1) HorizontalDivider()
-        }
+      itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+        PendingItemRow(
+            item = item,
+            onConsume = { viewModel.consume(context, item) },
+            onDismiss = { viewModel.dismiss(context, item) },
+            onOpenFolder = { viewModel.openTaildropFolder(context) },
+        )
+        if (index < items.size - 1) HorizontalDivider()
       }
     }
   }
@@ -109,21 +108,19 @@ private fun PendingItemRow(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
-    when (item) {
-      is PendingTaildropViewModel.PendingTaildropItem.InlineShareItem ->
-          IconButton(onClick = onDismiss) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = stringResource(R.string.taildrop_dismiss),
-            )
-          }
-      is PendingTaildropViewModel.PendingTaildropItem.File ->
-          IconButton(onClick = onOpenFolder) {
-            Icon(
-                painter = painterResource(id = R.drawable.baseline_folder_open_24),
-                contentDescription = stringResource(R.string.taildrop_open_folder),
-            )
-          }
+    if (item is PendingTaildropViewModel.PendingTaildropItem.File) {
+      IconButton(onClick = onOpenFolder) {
+        Icon(
+            painter = painterResource(id = R.drawable.baseline_folder_open_24),
+            contentDescription = stringResource(R.string.taildrop_open_folder),
+        )
+      }
+    }
+    IconButton(onClick = onDismiss) {
+      Icon(
+          imageVector = Icons.Outlined.Close,
+          contentDescription = stringResource(R.string.taildrop_dismiss),
+      )
     }
   }
 }

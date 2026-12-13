@@ -51,6 +51,7 @@ fun MullvadExitNodePickerListView(
   val sortedCountries =
       mullvadExitNodes.entries.toList().sortedBy { it.value.first().country.lowercase() }
   val actionScope = rememberCoroutineScope()
+  val reportFailure = rememberWriteFailure()
 
   LoadingIndicator.Wrap {
     MullvadExitNodePickerListScreen(
@@ -60,9 +61,12 @@ fun MullvadExitNodePickerListView(
             ),
         setExitNode = { node ->
           actionScope.launch {
-            LoadingIndicator.start()
+            if (!LoadingIndicator.tryStart()) return@launch
             try {
-              exitNodePickerViewModel.setExitNode(node)
+              if (exitNodePickerViewModel.setExitNode(node).isFailure) {
+                reportFailure()
+                return@launch
+              }
             } finally {
               LoadingIndicator.stop()
             }
@@ -136,7 +140,7 @@ private fun MullvadExitNodePickerListScreen(
                   if (nodes.selected) {
                     Icon(
                         Icons.Outlined.Check,
-                        contentDescription = stringResource(R.string.selected),
+                        contentDescription = stringResource(R.string.selected_exit_node),
                     )
                   }
                 }

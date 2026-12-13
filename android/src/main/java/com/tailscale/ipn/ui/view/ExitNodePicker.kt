@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.Icon
@@ -38,7 +39,6 @@ import com.tailscale.ipn.ui.theme.listItem
 import com.tailscale.ipn.ui.util.AndroidTVUtil
 import com.tailscale.ipn.ui.util.Lists
 import com.tailscale.ipn.ui.util.LoadingIndicator
-import com.tailscale.ipn.ui.util.itemsWithDividers
 import com.tailscale.ipn.ui.viewModel.ExitNodePickerNav
 import com.tailscale.ipn.ui.viewModel.ExitNodePickerViewModel
 import com.tailscale.ipn.ui.viewModel.ExitNodePickerViewModelFactory
@@ -74,15 +74,7 @@ fun ExitNodePickerView(
       MDMSettings.exitNodeAllowLANAccess.flow.collectAsStateWithLifecycle()
   val forcedExitNodeId by MDMSettings.exitNodeID.flow.collectAsStateWithLifecycle()
   val actionScope = rememberCoroutineScope()
-
-  val duplicateExitNodeIDs = tailnetExitNodes.groupBy { it.id }.filterValues { it.size > 1 }
-
-  check(duplicateExitNodeIDs.isEmpty()) {
-    "Duplicate exit node IDs in ExitNodePicker: " +
-        duplicateExitNodeIDs.entries.joinToString("; ") { (id, nodes) ->
-          "$id(count=${nodes.size})"
-        }
-  }
+  val reportFailure = rememberWriteFailure()
 
   LoadingIndicator.Wrap {
     ExitNodePickerScreen(
@@ -102,9 +94,12 @@ fun ExitNodePickerView(
             ),
         setExitNode = { node ->
           actionScope.launch {
-            LoadingIndicator.start()
+            if (!LoadingIndicator.tryStart()) return@launch
             try {
-              exitNodePickerViewModel.setExitNode(node)
+              if (exitNodePickerViewModel.setExitNode(node).isFailure) {
+                reportFailure()
+                return@launch
+              }
             } finally {
               LoadingIndicator.stop()
             }
@@ -113,9 +108,9 @@ fun ExitNodePickerView(
         },
         toggleAllowLANAccess = { _ ->
           actionScope.launch {
-            LoadingIndicator.start()
+            if (!LoadingIndicator.tryStart()) return@launch
             try {
-              exitNodePickerViewModel.toggleAllowLANAccess()
+              if (exitNodePickerViewModel.toggleAllowLANAccess().isFailure) reportFailure()
             } finally {
               LoadingIndicator.stop()
             }
@@ -242,66 +237,97 @@ private fun ExitNodePickerScreen(
         )
       }
   ) { innerPadding ->
-    LazyColumn(modifier = Modifier.padding(innerPadding)) {
+    LazyColumn(
+        modifier = Modifier.padding(innerPadding).padding(horizontal = if (isTv) 0.dp else 16.dp)
+    ) {
+      if (!isTv)
+          item("route") {
+            Text(
+                stringResource(R.string.wm_exit_info),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val route =
+                state.tailnetExitNodes.firstOrNull { it.selected }
+                    ?: state.mullvadExitNodesByCountryCode.values.firstNotNullOfOrNull { nodes ->
+                      nodes.firstOrNull { it.selected }
+                    }
+            com.tailscale.ipn.ui.components.RouteDiagram(
+                buildList {
+                  add(R.drawable.wm_phone to stringResource(R.string.wm_this_device))
+                  route?.let { add(R.drawable.wm_server to it.label) }
+                  add(R.drawable.globe to stringResource(R.string.wm_internet))
+                },
+                active = route?.online?.collectAsStateWithLifecycle()?.value != false,
+            )
+          }
       item(key = "header") {
-        if (state.forcedExitNodeId != null) {
-          val text =
-              state.managedByOrganization?.let {
-                stringResource(R.string.exit_node_mdm_orgname, it)
-              } ?: stringResource(R.string.exit_node_mdm)
-          Text(
-              text = text,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
-          )
-        } else {
-          ListItemExitNode(
-              node =
-                  ExitNode(
-                      label = stringResource(R.string.none),
-                      online = MutableStateFlow(true),
-                      selected = !state.anyActive,
-                  ),
-              forcedExitNodeId = state.forcedExitNodeId,
-              isRunningExitNode = state.isRunningExitNode,
-              setExitNode = setExitNode,
-          )
-        }
-        if (state.showRunAsExitNode) {
-          Lists.ItemDivider()
-          RunAsExitNodeItem(
-              onNavigateToRunAsExitNode = nav.onNavigateToRunAsExitNode,
-              isRunningExitNode = state.isRunningExitNode,
-              anyActive = state.anyActive,
-          )
+        SettingsGroup(inset = false) {
+          if (state.forcedExitNodeId != null) {
+            val text =
+                state.managedByOrganization?.let {
+                  stringResource(R.string.exit_node_mdm_orgname, it)
+                } ?: stringResource(R.string.exit_node_mdm)
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+            )
+          } else {
+            ListItemExitNode(
+                node =
+                    ExitNode(
+                        label = stringResource(R.string.none),
+                        online = MutableStateFlow(true),
+                        selected = !state.anyActive,
+                    ),
+                forcedExitNodeId = state.forcedExitNodeId,
+                isRunningExitNode = state.isRunningExitNode,
+                setExitNode = setExitNode,
+            )
+          }
+          if (state.showRunAsExitNode) {
+            Lists.ItemDivider()
+            RunAsExitNodeItem(
+                onNavigateToRunAsExitNode = nav.onNavigateToRunAsExitNode,
+                isRunningExitNode = state.isRunningExitNode,
+                anyActive = state.anyActive,
+            )
+          }
         }
       }
 
       item(key = "divider1") { Lists.SectionDivider() }
 
-      itemsWithDividers(state.tailnetExitNodes, key = { it.id!! }) { node ->
-        ListItemExitNode(
-            node = node,
-            forcedExitNodeId = state.forcedExitNodeId,
-            isRunningExitNode = state.isRunningExitNode,
-            setExitNode = setExitNode,
-        )
+      items(state.tailnetExitNodes, key = { it.id!! }) { node ->
+        SettingsGroup(inset = false, spaced = true) {
+          ListItemExitNode(
+              node = node,
+              forcedExitNodeId = state.forcedExitNodeId,
+              isRunningExitNode = state.isRunningExitNode,
+              setExitNode = setExitNode,
+          )
+        }
       }
 
       if (state.mullvadExitNodeCount > 0) {
         item(key = "mullvad") {
           Lists.SectionDivider()
-          MullvadItem(
-              onNavigateToMullvad = nav.onNavigateToMullvad,
-              count = state.mullvadExitNodesByCountryCode.size,
-              selected = state.mullvadExitNodesByCountryCode.selected,
-          )
+          SettingsGroup(inset = false) {
+            MullvadItem(
+                onNavigateToMullvad = nav.onNavigateToMullvad,
+                count = state.mullvadExitNodesByCountryCode.size,
+                selected = state.mullvadExitNodesByCountryCode.selected,
+            )
+          }
         }
       } else if (state.shouldShowMullvadInfo) {
         item(key = "mullvad_info") {
           Lists.SectionDivider()
-          MullvadInfoItem(onNavigateToMullvadInfo = nav.onNavigateToMullvadInfo)
+          SettingsGroup(inset = false) {
+            MullvadInfoItem(onNavigateToMullvadInfo = nav.onNavigateToMullvadInfo)
+          }
         }
       }
 
@@ -309,11 +335,13 @@ private fun ExitNodePickerScreen(
         item(key = "allowLANAccess") {
           Lists.SectionDivider()
 
-          ListItemSwitch(
-              R.string.allow_lan_access,
-              isOn = state.allowLanAccess,
-              onToggle = toggleAllowLANAccess,
-          )
+          SettingsGroup(inset = false) {
+            ListItemSwitch(
+                R.string.allow_lan_access,
+                isOn = state.allowLanAccess,
+                onToggle = toggleAllowLANAccess,
+            )
+          }
         }
       }
     }

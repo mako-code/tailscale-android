@@ -13,13 +13,13 @@
     <string name="not_connected">Not connected</string>
     <string name="empty" translatable="false"> </string>
     <string name="template" translatable="false">%s</string>
-    <string name="selected">Selected</string>
+    <string name="selected_exit_node">Selected</string>
     <string name="offline">Offline</string>
     <string name="ok">OK</string>
     <string name="_continue">Continue</string>
     <string name="warning">Warning</string>
     <string name="search">Search</string>
-    <string name="search_ellipsis">Search...</string>
+    <string name="search_ellipsis">Search…</string>
     <string name="dismiss">Dismiss</string>
     <string name="no_results">No results</string>
     <string name="back">Back</string>
@@ -30,29 +30,27 @@
     <string name="cancel">Cancel</string>
 
     <!-- Strings for the about screen -->
-    <string name="app_name" translatable="false">Tailscale</string>
-    <string name="tile_name" translatable="false">Tailscale</string>
+    <string name="app_name" translatable="false">Waymesh</string>
+    <string name="tile_name" translatable="false">Waymesh</string>
     <string name="version">Version</string>
-    <string name="about_view_header">About Tailscale</string>
-    <string name="about_view_title">Tailscale for Android</string>
-    <string name="acknowledgements">Acknowledgements</string>
-    <string name="privacy_policy">Privacy Policy</string>
-    <string name="terms_of_service">Terms of Service</string>
-    <string name="about_view_footnotes">WireGuard is a registered trademark of Jason A. Donenfeld.\n\n© Tailscale Inc. All rights reserved.\nTailscale is a registered trademark of Tailscale Inc.</string>
+    <string name="about_view_header">About Waymesh</string>
+    <string name="about_view_title">Waymesh for Android</string>
+    <string name="acknowledgements">Waymesh license</string>
+    <string name="privacy_policy">Waymesh privacy</string>
+    <string name="terms_of_service">Tailscale terms of service</string>
+    <string name="about_view_footnotes">Waymesh is an independent Android client for Tailscale. It is not affiliated with or endorsed by Tailscale Inc.\n\nWireGuard is a registered trademark of Jason A. Donenfeld.\n\n© Tailscale Inc. All rights reserved.\nTailscale is a registered trademark of Tailscale Inc.</string>
     <string name="managed_by">Managed by</string>
 
     <!-- Strings for the bug reporting screen -->
     <string name="bug_report_title">Report a bug</string>
-    <string name="bug_report_instructions_prefix">To report a bug,&#160;</string>
-    <string name="bug_report_instructions_linktext">contact our support team&#160;</string>
+    <string name="bug_report_instructions_prefix">For Tailscale service issues,&#160;</string>
+    <string name="bug_report_instructions_linktext">contact Tailscale support&#160;</string>
     <string name="bug_report_instructions_suffix"> and include the identifier below.</string>
-    <string name="bug_report_id_desc">This ID helps us find the event in our diagnostic logs. This process does not share any of your personally-identifiable information.</string>
+    <string name="bug_report_id_desc">Include the ID when contacting Tailscale about a network issue. For Waymesh interface issues, use the project link in About.</string>
 
     <!-- Strings for the settings screen -->
     <string name="settings_title">Settings</string>
-    <string name="settings_admin_prefix">"Manage your tailnet settings in the "</string>
-    <string name="settings_admin_link">admin console</string>
-    <string name="about_tailscale">About Tailscale</string>
+    <string name="about_tailscale">About Waymesh</string>
     <string name="bug_report">Bug report</string>
     <string name="use_ts_dns">Use Tailscale DNS</string>
     <string name="internal_debug_options">Internal debug options</string>
@@ -66,13 +64,16 @@
     <string name="starting">Starting…</string>
     <string name="connect_to_tailnet_prefix">"Connect again to talk to the other devices in the "</string>
     <string name="connect_to_tailnet_suffix">" tailnet."</string>
-    <string name="welcome_to_tailscale">Welcome to Tailscale</string>
-    <string name="login_waiting">Opening login…</string>
+    <string name="welcome_to_tailscale">Welcome to Waymesh</string>
+    <string name="login_waiting">Requesting sign-in link…</string>
+    <string name="login_delayed">Still waiting for the sign-in server. You can wait or try again.</string>
+    <string name="login_offline">No active network. Connect to Wi-Fi or mobile data, then try again.</string>
+    <string name="login_dns_issue">Android couldn’t resolve %1$s. Check your connection and any DNS filters, then try again.</string>
     <string name="login_start_failed">Couldn’t start login. Check your connection and try again.</string>
     <string name="login_timed_out">The login page took too long to open. Check your connection and try again.</string>
     <string name="login_browser_unavailable">Couldn’t open the login page. Install or enable a browser in this Android profile and try again.</string>
     <string name="login_to_join_your_tailnet">Log in to join your tailnet and connect your devices.</string>
-    <string name="give_permissions">Set up a VPN connection so you can start using Tailscale.</string>
+    <string name="give_permissions">Set up a VPN connection so you can start using Waymesh.</string>
     <string name="keyExpiryExplainer">Reauthenticate to remain connected to Tailscale.</string>
     <string name="deviceKeyNeverExpires">Device key does not expire</string>
     <string name="deviceKeyExpires">Device key expires %s</string>
@@ -97,8 +98,8 @@
     <string name="mdm_settings">MDM settings</string>
     <string name="mdm_debug_policies_active">These values come from the debug policy file embedded in this build, not from an MDM provider.</string>
     <string name="managed_by_orgName">Managed by %1$s</string>
-    <string name="managed_by_explainer">Your organization is managing Tailscale on this device. Some features might have been customized or hidden by your system administrator.</string>
-    <string name="managed_by_explainer_orgName">%1$s is managing Tailscale on this device. Some features might have been customized or hidden by your system administrator.</string>
+    <string name="managed_by_explainer">Your organization is managing Waymesh on this device. Some features might have been customized or hidden by your system administrator.</string>
+    <string name="managed_by_explainer_orgName">%1$s is managing Waymesh on this device. Some features might have been customized or hidden by your system administrator.</string>
     <string name="open_support">Open support</string>
 
     <!-- State strings -->
@@ -108,17 +109,42 @@
     <string name="connect_to_vpn">Connect to VPN</string>
 
     <!-- Time conversion templates -->
-    <string name="under_a_minute">under a minute</string>
-    <string name="in_x_minutes">in %d minutes</string>
-    <string name="in_x_hours">in %d hours</string>
-    <string name="in_x_days">in %d days</string>
-    <string name="in_x_months">in %d months</string>
+    <string name="in_under_a_minute">in less than a minute</string>
+    <string name="ago_under_a_minute">less than a minute ago</string>
+    <plurals name="in_x_minutes">
+        <item quantity="one">in %d minute</item>
+        <item quantity="other">in %d minutes</item>
+    </plurals>
+    <plurals name="in_x_hours">
+        <item quantity="one">in %d hour</item>
+        <item quantity="other">in %d hours</item>
+    </plurals>
+    <plurals name="in_x_days">
+        <item quantity="one">in %d day</item>
+        <item quantity="other">in %d days</item>
+    </plurals>
+    <plurals name="in_x_months">
+        <item quantity="one">in %d month</item>
+        <item quantity="other">in %d months</item>
+    </plurals>
     <string name="in_x_years">in %.1f years</string>
 
-    <string name="ago_x_minutes">%d minutes ago</string>
-    <string name="ago_x_hours">%d hours ago</string>
-    <string name="ago_x_days">%d days ago</string>
-    <string name="ago_x_months">%d months ago</string>
+    <plurals name="ago_x_minutes">
+        <item quantity="one">%d minute ago</item>
+        <item quantity="other">%d minutes ago</item>
+    </plurals>
+    <plurals name="ago_x_hours">
+        <item quantity="one">%d hour ago</item>
+        <item quantity="other">%d hours ago</item>
+    </plurals>
+    <plurals name="ago_x_days">
+        <item quantity="one">%d day ago</item>
+        <item quantity="other">%d days ago</item>
+    </plurals>
+    <plurals name="ago_x_months">
+        <item quantity="one">%d month ago</item>
+        <item quantity="other">%d months ago</item>
+    </plurals>
     <string name="ago_x_years">%.1f years ago</string>
 
     <!-- Strings for the user switcher -->
@@ -244,12 +270,11 @@
     <string name="permission_write_external_storage">Storage</string>
     <string name="permission_write_external_storage_needed">We use storage in order to receive files with Taildrop.</string>
     <string name="permission_post_notifications">Notifications</string>
-    <string name="permission_post_notifications_needed">We use notifications to help you troubleshoot broken connections, or notify you before you need to reauthenticate to your network. Persistent status notifications are off by default and can be enabled in system settings. </string>
+    <string name="permission_post_notifications_needed">Choose which alerts to receive for connection problems, expiring keys and file transfers.</string>
     <string name="open_notification_settings">Go to notification settings</string>
-    <string name="notification_settings_explanation">Persistent status notifications are off by default and can be enabled in system settings.</string>
     <string name="taildrop_dir">Taildrop directory</string>
     <string name="taildrop_dir_access">Taildrop directory access</string>
-    <string name="permission_taildrop_dir">Give Tailscale access to a folder in order to be able to download incoming files sent to you via Taildrop.</string>
+    <string name="permission_taildrop_dir">Give Waymesh access to a folder in order to be able to download incoming files sent to you via Taildrop.</string>
     <string name="dir_access">Directory access</string>
     <string name="pick_dir">Pick a different directory</string>
 
@@ -277,14 +302,12 @@
 
     <!-- Strings for the intro screen -->
     <string name="getStarted">Get Started</string>
-    <string name="welcome1">Tailscale is a mesh VPN for securely connecting your devices.</string>
-    <string name="welcome2">All connections are device-to-device, so we never see your data. We collect and use your email address and name, as well as your device name, OS version, and IP address in order to help you to connect your devices and manage your settings. We log when you are connected to your network.</string>
     <string name="scan_to_connect_to_your_tailnet">Scan this QR code to log in to your tailnet</string>
     <string name="enter_code_to_connect_to_tailnet">or enter this code in the Machines > Add device section of the admin console: </string>
 
     <!-- Strings for intent handling -->
     <string name="vpn_is_not_ready_to_start">VPN is not ready to start</string>
-    <string name="tailscale_is_not_setup">Tailscale is not setup</string>
+    <string name="tailscale_is_not_setup">Waymesh is not set up</string>
     <string name="no_peers_found">No peers found</string>
     <string name="no_peers_with_name_found">No peers with name %1$s found</string>
     <string name="multiple_peers_with_name_found">Multiple peers with name %1$s found</string>
@@ -295,8 +318,8 @@
     <string name="use_exit_node_intent_unknown_error">Exit node change failed</string>
 
     <!-- Strings for the IPNReceiver -->
-    <string name="title_connection_failed">Tailscale Connection Failed</string>
-    <string name="body_open_tailscale">Tap here to open Tailscale.</string>
+    <string name="title_connection_failed">Waymesh Connection Failed</string>
+    <string name="body_open_tailscale">Tap here to open Waymesh.</string>
 
     <!-- Strings describing notification channels -->
     <string name="taildrop_file_transfers">Taildrop file transfers</string>
@@ -309,13 +332,11 @@
     <string name="health_channel_description">This notification category is used to deliver important status notifications and should be left enabled. For instance, it is used to notify you about errors or warnings that affect Internet connectivity.</string>
     <string name="key_expiry_channel_name">Key expiry</string>
     <string name="key_expiry_channel_description">Notifications when your Tailscale device key is about to expire.</string>
-    <string name="copy_ip_address">Copy IP Address</string>
     <string name="ping">Ping</string>
     <string name="relayed_connection">Relayed connection (%1$s)</string>
     <string name="direct_connection">Direct connection</string>
     <string name="peer_relayed_connection">Peer relayed connection</string>
     <string name="pinging_node_name">Pinging %1$s</string>
-    <string name="pingFailed">Ping failed</string>
     <string name="an_unknown_error_occurred_please_try_again">An unknown error occurred. Please try again.</string>
     <string name="request_timed_out_make_sure_that_is_online">Request timed out. Make sure that \'%1$s\' is online.</string>
     <string name="split_tunneling">App split tunneling</string>
@@ -329,8 +350,6 @@
     <string name="only_specific_apps_are_routed_via_tailscale">Only specific apps are routed via Tailscale on this device. This setting is managed by your organization and cannot be changed by you. For more information, contact your network administrator.</string>
     <string name="switch_to_select_to_include">Switch to including</string>
     <string name="switch_to_select_to_exclude">Switch to excluding</string>
-    <string name="switch_warning_dialog_title">Selected apps will be reset</string>
-    <string name="switch_warning_dialog_description">By switching filters, all your previously selected applications will be reset. Please ensure that this is intended.</string>
     <string name="specifies_a_list_of_apps_that_will_be_excluded_from_tailscale_routes_and_dns_even_when_tailscale_is_running_all_other_apps_will_use_tailscale">Specifies a list of apps that will be excluded from Tailscale routes and DNS even when Tailscale is running. All other apps will use Tailscale.</string>
     <string name="specifies_a_list_of_apps_that_will_always_use_tailscale_routes_and_dns_when_tailscale_is_running_all_other_apps_won_t_use_tailscale_if_this_value_is_non_empty">Specifies a list of apps that will always use Tailscale routes and DNS when Tailscale is running. All other apps won\'t use Tailscale if this value is non-empty.</string>
     <string name="included_packages">Included packages</string>
@@ -341,13 +360,12 @@
     <string name="mullvad_info_explainer">Once you enable Mullvad VPN on the admin console, you\'ll be able to encrypt and route your traffic using Mullvad’s global network of servers as exit nodes.</string>
     <string name="mullvad_info_title">Mullvad VPN is not configured</string>
     <string name="the_mullvad_vpn_logo">The Mullvad VPN logo</string>
-    <string name="health_warnings">Health warnings</string>
     <string name="no_issues_found">No issues found</string>
     <string name="tailscale_is_operating_normally">Tailscale is operating normally.</string>
 
     <!-- Strings for the multiple VPNs dialog -->
     <string name="vpn_permission_denied">VPN permission denied</string>
-    <string name="multiple_vpn_explainer">Only one VPN can be active, and it appears another is already running. Before starting Tailscale, disable the other VPN.</string>
+    <string name="multiple_vpn_explainer">Only one VPN can be active, and it appears another is already running. Before starting Waymesh, disable the other VPN.</string>
     <string name="go_to_settings">Go to Settings</string>
     <string name="subnet_routes">Subnet routes</string>
     <string name="run_as_subnet_router_header">Advertise routes to machines that are not running Tailscale to make them available in your tailnet. Routes must be approved in the admin console.</string>
@@ -356,16 +374,12 @@
     <string name="edit_route">Edit route</string>
     <string name="enter_valid_route">Enter an IPv4 or IPv6 route in CIDR format.</string>
     <string name="advertised_routes">Advertised routes</string>
-    <string name="no_advertised_routes">No advertised routes</string>
     <string name="add_new_route">Add route</string>
-    <string name="invalid_route">Invalid route</string>
-    <string name="valid_route">Valid route</string>
     <string name="route_help_text">e.g. 192.168.1.0/24</string>
-    <string name="run_as_subnet_router">Run as subnet router</string>
     <string name="use_tailscale_subnets_subtitle">Route traffic according to your network\'s rules. Some networks require this to access IP addresses that don\'t start with 100.x.y.z.</string>
     <string name="subnet_routing">Subnet routing</string>
     <string name="client_remote_logging_enabled">Remote client logging</string>
-    <string name="client_remote_logging_enabled_subtitle">Whether debug &amp; opt-in flow logs are uploaded.</string>
+    <string name="client_remote_logging_enabled_subtitle">Send diagnostic logs and metrics to Tailscale to help investigate network problems.</string>
     <string name="client_remote_logging_enabled_subtitle_mdm">Client logging is always enabled for devices under remote management.</string>
     <string name="client_remote_logging_disable_confirm_title">Disable remote client logging?</string>
     <string name="client_remote_logging_disable_confirm_message">Disabling remote client logging will break Network Flow Logs if enabled and required by your tailnet admin, and will prevent Tailscale Support from being able to help debug problems with this device.</string>
@@ -376,7 +390,7 @@
 
     <!-- Strings for fallback VPN dialog -->
     <string name="vpn_permission_needed">VPN permission needed</string>
-    <string name="vpn_explainer">Tailscale needs VPN access, but it looks like your device may not show VPN settings. If you are using another VPN app or have work policies, disable them first, then try again.</string>
+    <string name="vpn_explainer">Waymesh needs VPN access, but it looks like your device may not show VPN settings. If you are using another VPN app or have work policies, disable them first, then try again.</string>
 
     <!-- Strings for the taildrop directory picker interstitial -->
     <string name="taildrop_directory_picker_title">Taildrop Directory</string>
@@ -392,7 +406,10 @@
     <string name="taildrop_tap_to_copy">Tap to copy</string>
     <string name="taildrop_saved_in_directory">Saved in Taildrop directory</string>
     <string name="taildrop_received_sheet_title">Received via Taildrop</string>
-    <string name="taildrop_pending_count">Received %1$d Taildrop items</string>
+    <plurals name="taildrop_pending_count">
+        <item quantity="one">Received %1$d Taildrop item</item>
+        <item quantity="other">Received %1$d Taildrop items</item>
+    </plurals>
     <string name="taildrop_copied_to_clipboard">Copied to clipboard</string>
     <string name="taildrop_done">Done</string>
     <string name="taildrop_dismiss">Dismiss</string>
@@ -413,8 +430,7 @@
     <string name="copy_ipv6_address">Copy IPv6</string>
     <!-- App shortcuts (launcher long-press, Tasker, Samsung Modes &amp; Routines) -->
     <string name="shortcut_connect_short">Connect</string>
-    <string name="shortcut_connect_long">Connect to Tailscale</string>
+    <string name="shortcut_connect_long">Connect to Waymesh</string>
     <string name="shortcut_disconnect_short">Disconnect</string>
-    <string name="shortcut_disconnect_long">Disconnect from Tailscale</string>
-
+    <string name="shortcut_disconnect_long">Disconnect from Waymesh</string>
 </resources>

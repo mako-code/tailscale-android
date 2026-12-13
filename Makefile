@@ -2,15 +2,14 @@
 # Use of this source code is governed by a BSD-style
 # license that can be found in the LICENSE file.
 
-## For signed release build JKS_PASSWORD must be set to the password for the jks keystore
-## and JKS_PATH must be set to the path to the jks keystore.
+# GitHub release builds stay unsigned until signed on the release machine.
 
 # The docker image to use for the build environment.  Changing this
 # will force a rebuild of the docker image.  If there is an existing image
 # with this name, it will be used.
 #
 # The convention here is tailscale-android-build-amd64-<date>
-DOCKER_IMAGE := tailscale-android-build-amd64-20261106-1
+DOCKER_IMAGE := waymesh-android-build-amd64-20261213-1
 
 # The integration test image contains the Android emulator, system image, SDK,
 # build-tools, NDK, adb, and helper tools needed to run the emulator-backed Go
@@ -52,26 +51,13 @@ DEBUG_APK := tailscale-debug.apk
 RELEASE_AAB := tailscale-release.aab
 RELEASE_TV_AAB := tailscale-tv-release.aab
 
-# Base Android versionCode for this make invocation. The value is minutes since
-# the Unix epoch, times 10; the final digit is reserved for the platform
-# (0 = phone/tablet, 1 = Android TV). An explicitly supplied value wins so the
-# outer builder can keep phone and TV on the same base.
-ifndef VERSION_CODE_BASE
-VERSION_CODE_BASE := $(shell echo $$(( $$(date +%s) / 60 * 10 )))
-endif
+# Use the same version counter in Gradle, CI and manual builds.
+VERSION_CODE_BASE ?= $(shell grep '^waymeshVersionCode=' android/gradle.properties | cut -d= -f2)
 export VERSION_CODE_BASE
 
 # Define output filenames.
 LIBTAILSCALE_AAR := android/libs/libtailscale.aar
 UNSTRIPPED_AAR := android/libs/libtailscale_unstripped.aar
-
-# GOJNI_SO_PATH is the libgojni.so within the AAR that we strip and from which
-# we extract debug symbols.
-ifeq ($(GOMOBILE_TARGET),android/amd64)
-GOJNI_SO_PATH := jni/x86_64/libgojni.so
-else
-GOJNI_SO_PATH := jni/arm64-v8a/libgojni.so
-endif
 
 # Compute an absolute path for the unstripped AAR.
 ABS_UNSTRIPPED_AAR := $(shell pwd)/$(UNSTRIPPED_AAR)
@@ -84,7 +70,8 @@ else
     ANDROID_TOOLS_URL := "https://dl.google.com/android/repository/commandlinetools-mac-9477386_latest.zip"
     ANDROID_TOOLS_SUM := "2072ffce4f54cdc0e6d2074d2f381e7e579b7d63e915c220b96a7db95b2900ee  commandlinetools-mac-9477386_latest.zip"
 endif
-ANDROID_SDK_PACKAGES := 'platforms;android-$(ANDROID_API_LEVEL)' '$(ANDROID_COMPILE_SDK_PACKAGE)' 'extras;android;m2repository' 'ndk;23.1.7779620' 'platform-tools' 'build-tools;$(ANDROID_BUILD_TOOLS_VERSION)'
+ANDROID_NDK_VERSION := $(shell grep '^androidNdkVersion=' android/gradle.properties | cut -d= -f2)
+ANDROID_SDK_PACKAGES := 'platforms;android-$(ANDROID_API_LEVEL)' '$(ANDROID_COMPILE_SDK_PACKAGE)' 'extras;android;m2repository' 'ndk;$(ANDROID_NDK_VERSION)' 'platform-tools' 'build-tools;$(ANDROID_BUILD_TOOLS_VERSION)'
 
 # Attempt to find an ANDROID_SDK_ROOT / ANDROID_HOME based either from
 # preexisting environment or common locations.
@@ -102,8 +89,9 @@ ifeq ($(ANDROID_SDK_ROOT),)
 endif
 export ANDROID_HOME ?= $(ANDROID_SDK_ROOT)
 
-# Auto-select an NDK from ANDROID_HOME (choose highest version available)
-NDK_ROOT ?= $(shell ls -1d $(ANDROID_HOME)/ndk/* 2>/dev/null | sort -V | tail -n 1)
+# Use the same toolchain for gomobile, objcopy and Android Gradle builds.
+NDK_ROOT ?= $(ANDROID_HOME)/ndk/$(ANDROID_NDK_VERSION)
+export ANDROID_NDK_HOME := $(NDK_ROOT)
 
 HOST_OS := $(shell uname | tr A-Z a-z)
 ifeq ($(HOST_OS),linux)
@@ -174,15 +162,10 @@ $(DEBUG_APK): libtailscale debug-symbols version gradle-dependencies build-unstr
 	(cd android && ./gradlew test assembleDebug)
 	install -C android/build/outputs/apk/debug/android-debug.apk $@
 
-# Builds the release AAB and signs it (phone/tablet/chromeOS variant)
-.PHONY: release
-release: jarsign-env $(RELEASE_AAB)
-	@jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore $(JKS_PATH) -storepass $(JKS_PASSWORD) $(RELEASE_AAB) tailscale
-
-# Builds the release AAB and signs it (androidTV variant)
-.PHONY: release-tv
-release-tv: jarsign-env $(RELEASE_TV_AAB)
-	@jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore $(JKS_PATH) -storepass $(JKS_PASSWORD) $(RELEASE_TV_AAB) tailscale
+# Keep the optional TV bundle available without sharing keys with Gradle or Docker.
+.PHONY: release release-tv
+release: waymesh-release
+release-tv: $(RELEASE_TV_AAB)
 
 # gradle-dependencies groups together the android sources and libtailscale needed to assemble tests/debug/release builds.
 .PHONY: gradle-dependencies
@@ -211,8 +194,18 @@ tailscale-test.apk: version gradle-dependencies
 # tag_release / bumposs).
 MKVERSION := ./tool/go run tailscale.com/cmd/mkversion
 
-tailscale.version: go.mod go.sum go.toolchain.rev $(wildcard .git/HEAD)
-	@bash -c "$(MKVERSION) > tailscale.version"
+# Branch commits update the branch ref without necessarily touching .git/HEAD.
+# Exported source archives can instead ship a matching tailscale.version.
+ifneq ($(wildcard .git),)
+.PHONY: refresh-version
+tailscale.version: refresh-version go.mod go.sum go.toolchain.rev
+	@set -e; temp=$$(mktemp ./tailscale.version.XXXXXX); trap 'rm -f "$$temp"' EXIT; \
+		$(MKVERSION) > "$$temp"; cmp -s "$$temp" "$@" || mv "$$temp" "$@"
+else
+# Archive extraction timestamps don't describe the Git revision. Use the exported stamps.
+tailscale.version:
+	@echo "Source archive is missing tailscale.version. Generate it in the source checkout." >&2; exit 1
+endif
 
 .PHONY: version
 version: tailscale.version
@@ -240,9 +233,8 @@ build-unstripped-aar: tailscale.version $(GOBIN)/gomobile
 	@echo "Output file: $(ABS_UNSTRIPPED_AAR)"
 	mkdir -p $(dir $(ABS_UNSTRIPPED_AAR))
 	rm -f $(ABS_UNSTRIPPED_AAR)
-	# The -linkmode=external -extldflags=-Wl,-z,max-page-size=16384 is specific to NDK 23
-	# to support 16kb page sizes.  Your mileage may vary with other NDK versions.
-	$(GOBIN)/gomobile bind -target $(GOMOBILE_TARGET) -androidapi 26 \
+	# Align all ELF LOAD segments for Android devices with 16 KB pages.
+	$(GOBIN)/gomobile bind -trimpath -target $(GOMOBILE_TARGET) -androidapi 26 \
 		-tags "$$(./build-tags.sh) $(GOMOBILE_BUILD_TAGS)" \
 		-ldflags "-linkmode=external -extldflags=-Wl,-z,max-page-size=16384 $$(./version-ldflags.sh)" \
 		-o $(ABS_UNSTRIPPED_AAR) ./libtailscale || { echo "gomobile bind failed"; exit 1; }
@@ -252,39 +244,23 @@ build-unstripped-aar: tailscale.version $(GOBIN)/gomobile
 	@echo "Generated unstripped AAR: $(ABS_UNSTRIPPED_AAR)"
 
 $(UNSTRIPPED_AAR): build-unstripped-aar
+	@test -s "$@"
 
-libgojni.so.unstripped: $(UNSTRIPPED_AAR)
-	@echo "Extracting libgojni.so from unstripped AAR..."
-	@if unzip -p $(ABS_UNSTRIPPED_AAR) $(GOJNI_SO_PATH) > libgojni.so.unstripped; then \
-	    echo "Found $(GOJNI_SO_PATH)"; \
-	else \
-	    echo "$(GOJNI_SO_PATH) was not found."; \
-	    echo "Listing contents of $(ABS_UNSTRIPPED_AAR):"; \
-	    unzip -l $(ABS_UNSTRIPPED_AAR); exit 1; \
-	fi
+$(LIBTAILSCALE_AAR): $(UNSTRIPPED_AAR) scripts/package-engine.sh
+	./scripts/package-engine.sh "$<" "$@" "$(STRIP_TOOL)"
 
-libgojni.so.debug: libgojni.so.unstripped
-	@echo "Extracting debug symbols from libgojni.so..."
-	$(STRIP_TOOL) --only-keep-debug libgojni.so.unstripped libgojni.so.debug
+.PHONY: libtailscale debug-symbols
+libtailscale debug-symbols: $(LIBTAILSCALE_AAR)
 
-libgojni.so.stripped: libgojni.so.unstripped
-	@echo "Stripping debug symbols from libgojni.so..."
-	$(STRIP_TOOL) --strip-debug libgojni.so.unstripped libgojni.so.stripped
-
-$(LIBTAILSCALE_AAR): libgojni.so.stripped $(UNSTRIPPED_AAR)
-	@echo "Repackaging AAR with stripped libgojni.so..."
-	rm -rf temp_aar
-	mkdir temp_aar
-	unzip $(ABS_UNSTRIPPED_AAR) -d temp_aar
-	cp libgojni.so.stripped temp_aar/$(GOJNI_SO_PATH)
-	(cd temp_aar && zip -r ../$(LIBTAILSCALE_AAR) .)
-	rm -rf temp_aar
-
-.PHONY: libtailscale
-libtailscale: $(LIBTAILSCALE_AAR) ## Build the stripped libtailscale AAR
-
-.PHONY: debug-symbols
-debug-symbols: libgojni.so.debug
+.PHONY: waymesh-release
+waymesh-release: override GOMOBILE_TARGET := android
+waymesh-release: gradle-dependencies
+	@grep -qx 'VERSION_TRACK="stable"' tailscale.version || { echo "Waymesh releases require a stable Tailscale engine"; exit 1; }
+	@version=$$(./tool/go list -m -f '{{.Version}}' tailscale.com) && \
+		grep -Fxq "VERSION_SHORT=\"$${version#v}\"" tailscale.version || { echo "Engine version stamp does not match go.mod"; exit 1; }
+	(cd android && ./gradlew --max-workers=4 ktfmtCheck test lintRelease assembleRelease)
+	python3 scripts/check-release-apk.py android/build/outputs/apk/release/android-release-unsigned.apk
+	"$(ANDROID_HOME)/build-tools/$(ANDROID_BUILD_TOOLS_VERSION)/zipalign" -c -P 16 4 android/build/outputs/apk/release/android-release-unsigned.apk
 
 # ------------------------------------------------------------------------------
 # Utility Targets
@@ -299,21 +275,6 @@ env:
 	@echo "JAVA_HOME=$(JAVA_HOME)"
 	@echo "TOOLCHAINDIR=$(TOOLCHAINDIR)"
 	@echo "AVD_IMAGE=$(AVD_IMAGE)"
-
-# Ensure that JKS_PATH and JKS_PASSWORD are set before we attempt a build
-# that requires signing.
-.PHONY: jarsign-env
-jarsign-env:
-ifeq ($(JKS_PATH),)
-	$(error JKS_PATH is not set.  export JKS_PATH=/path/to/tailscale.jks)
-endif
-ifeq ($(JKS_PASSWORD),)
-	$(error JKS_PASSWORD is not set.  export JKS_PASSWORD=passwordForTailscale.jks)
-endif
-ifeq ($(wildcard $(JKS_PATH)),)
-	$(error JKS_PATH does not point to a file)
-endif
-	@echo "keystore path set to $(JKS_PATH)"
 
 .PHONY: androidpath
 androidpath:
@@ -333,23 +294,20 @@ bumposs: update-oss tailscale.version
 	$(MKVERSION) > tailscale.version
 	source tailscale.version && git tag -a "$${VERSION_LONG}" -m "OSS and Version updated to $${VERSION_LONG}"
 
-.PHONY: update-oss ## Update the tailscale.com go module
-update-oss:
-	curl -f https://raw.githubusercontent.com/tailscale/tailscale/refs/heads/main/go.toolchain.rev > go.toolchain.rev.new
-	mv go.toolchain.rev.new go.toolchain.rev
-# Resolve main to a commit ourselves rather than asking the Go module
-# proxy for tailscale.com@main, because the proxy caches branch
-# resolution and often returns a stale commit. With an explicit commit
-# the proxy fetches it on demand, so both tailscale.com and all of its
-# dependencies come from the proxy rather than slow direct git clones.
-# If the proxy fails for some reason, fall back to fetching just
-# tailscale.com directly while still using the proxy for everything else.
-	REV=$$(git ls-remote https://github.com/tailscale/tailscale.git refs/heads/main | cut -f1) && \
-		test -n "$$REV" && \
-		echo "Updating tailscale.com to $$REV" && \
-		(./tool/go get tailscale.com@$$REV || \
-			GONOPROXY=tailscale.com ./tool/go get tailscale.com@$$REV)
-	./tool/go mod tidy -compat=1.24
+# Resolve a release tag, then take the compiler revision from that exact module.
+# Never mix the development branch toolchain with the stable engine.
+.PHONY: update-oss
+update-oss: ## Refresh the Tailscale engine and matching toolchain from the stable track
+	@set -e; \
+		version=$$(./tool/go list -m -f '{{.Version}}' tailscale.com@latest); \
+		echo "$$version" | grep -Eq '^v[0-9]+[.][0-9]*[02468][.][0-9]+$$' || exit 1; \
+		echo "Updating tailscale.com to $$version"; \
+		dir=$$(./tool/go mod download -json "tailscale.com@$$version" | \
+			python3 -c 'import json,sys; print(json.load(sys.stdin)["Dir"])'); \
+		grep -Eq '^[0-9a-f]{40}$$' "$$dir/go.toolchain.rev"; \
+		./tool/go get "tailscale.com@$$version"; \
+		cmp -s "$$dir/go.toolchain.rev" go.toolchain.rev || cp "$$dir/go.toolchain.rev" go.toolchain.rev
+	./tool/go mod tidy
 
 # Get the commandline tools package, this provides (among other things) the sdkmanager binary.
 $(ANDROID_HOME)/cmdline-tools/latest/bin/sdkmanager:
@@ -382,7 +340,9 @@ checkandroidsdk: ## Check that Android SDK is installed
 .PHONY: go-test
 go-test: ## Run the Go tests (excludes packages requiring Android NDK)
 	./tool/go test $$(./tool/go list ./... | grep -v '^github.com/tailscale/tailscale-android/libtailscale$$')
+	./tool/go test ./libtailscale/tunnelpolicy.go ./libtailscale/tunnelpolicy_test.go
 	./tool/go test ./libtailscale/multitun.go ./libtailscale/multitun_test.go
+	./tool/go test ./libtailscale/filestreams.go ./libtailscale/streamutil.go ./libtailscale/fileops.go ./libtailscale/fileops_test.go
 
 .PHONY: test
 test: gradle-dependencies ## Run the Android tests
@@ -421,7 +381,7 @@ install: $(DEBUG_APK) ## Install the debug APK on a connected device
 
 .PHONY: run
 run: install ## Run the debug APK on a connected device
-	adb shell am start -n com.tailscale.ipn/com.tailscale.ipn.MainActivity
+	adb shell am start -n app.waymesh.android/com.tailscale.ipn.MainActivity
 
 .PHONY: docker-build-image
 docker-build-image: ## Builds the docker image for the android build environment if it does not exist
@@ -465,12 +425,26 @@ docker-android-integration-dir:
 DOCKER_RUN_VOLS := -v $(CURDIR):/build/tailscale-android -v $(DOCKER_ANDROID_DIR):/root/.android -v $(DOCKER_GRADLE_DIR):/build/.gradle -v $(DOCKER_GO_CACHE_DIR):/build/.cache --env GOPATH=/build/.cache/go --env GOMODCACHE=/build/.cache/go/pkg/mod
 
 .PHONY: docker-run-build
-docker-run-build: clean jarsign-env docker-build-image docker-android-dir ## Runs the docker image for the android build environment and builds release
-	@docker run --rm $(DOCKER_RUN_VOLS) --env JKS_PASSWORD=$(JKS_PASSWORD) --env JKS_PATH=$(JKS_PATH) --env VERSION_CODE_BASE=$(VERSION_CODE_BASE) $(DOCKER_IMAGE)
+docker-run-build: docker-build-image docker-android-dir ## Build unsigned universal APK
+	@docker run --rm $(DOCKER_RUN_VOLS) $(DOCKER_IMAGE)
 
 .PHONY: docker-tailscale-debug
 docker-tailscale-debug: docker-build-image docker-android-dir ## Build tailscale-debug.apk inside the docker env (stable signer across runs)
 	@docker run --rm $(DOCKER_RUN_VOLS) $(DOCKER_IMAGE) make tailscale-debug GOMOBILE_TARGET=$(GOMOBILE_TARGET)
+
+# Exercise the release code from this checkout, using a disposable test identity.
+.PHONY: docker-waymesh-smoke waymesh-smoke
+docker-waymesh-smoke: docker-build-image docker-android-dir
+	@docker run --rm $(DOCKER_RUN_VOLS) $(DOCKER_IMAGE) make waymesh-smoke GOMOBILE_TARGET=android/amd64
+
+waymesh-smoke: gradle-dependencies
+	(cd android && ./gradlew assembleRelease)
+	@set -e; temp=$$(mktemp -d); trap 'rm -rf "$$temp"' EXIT; \
+		keytool -genkeypair -storetype PKCS12 -keystore "$$temp/test.p12" -storepass android \
+			-alias smoke -dname 'CN=Waymesh CI' -keyalg RSA -keysize 2048 -validity 2; \
+		"$(ANDROID_HOME)/build-tools/$(ANDROID_BUILD_TOOLS_VERSION)/apksigner" sign \
+			--ks "$$temp/test.p12" --ks-pass pass:android --v4-signing-enabled false \
+			--out waymesh-smoke.apk android/build/outputs/apk/release/android-release-unsigned.apk
 
 define run-androidvmtest
 	@rm -f $(ANDROID_TEST_SUMMARY) $(ANDROID_TEST_RESULTS)

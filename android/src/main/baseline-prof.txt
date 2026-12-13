@@ -1,0 +1,62 @@
+# Copyright (c) Waymesh contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Main activity and the first visible frame. Class prefixes also match
+# Kotlin's generated lambdas. R8 expands these rules before obfuscation.
+Lcom/tailscale/ipn/MainActivity;
+HSPLcom/tailscale/ipn/MainActivity**->**(**)**
+HSPLcom/tailscale/ipn/ui/view/MainViewKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/view/SetupViewKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/view/SetupGlobeKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/view/SetupStep**->**(**)**
+HSPLcom/tailscale/ipn/ui/view/WaymeshHomeKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/theme/ThemeKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/theme/AppearanceKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/components/WaymeshMotionKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/components/WaymeshArtKt**->**(**)**
+HSPLcom/tailscale/ipn/ui/components/EarthSamples**->**(**)**
+HSPLcom/tailscale/ipn/ui/components/Globe**->**(**)**
+
+# Push, predictive Back and gesture handling. Keep secondary destinations
+# out of the startup set. Only include UI entry points and transitions.
+HPLandroidx/navigation/compose/NavHostKt**->**(**)**
+HPLandroidx/navigation/compose/ComposeNavigator**->**(**)**
+HPLandroidx/navigation/compose/NavHostEventHandler**->**(**)**
+HPLandroidx/navigation/internal/NavControllerImpl**->**(**)**
+HPLandroidx/compose/animation/AnimatedContentKt**->**(**)**
+HPLandroidx/compose/animation/EnterExitTransitionModifierNode**->**(**)**
+HPLcom/tailscale/ipn/ui/components/SettingsPageKt**->**(**)**
+HPLcom/tailscale/ipn/ui/components/BackArrowKt**->**(**)**
+HPLcom/tailscale/ipn/ui/components/ListItemSwitchKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/SettingsViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/AppearanceViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/DNSSettingsViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/HealthViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/PermissionsViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/PlacesViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/AddressFieldKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/UserViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/SearchViewKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/PeerDetailsKt**->**(**)**
+HPLcom/tailscale/ipn/ui/view/PingViewKt**->**(**)**
+
+# Signed-in Pixel trace. The first device transition, keyboard,
+# result rows and Ping sheet enter code outside the library profiles.
+HPLandroidx/compose/animation/SharedElement**->**(**)**
+HPLandroidx/compose/animation/SharedBoundsNode**->**(**)**
+HPLandroidx/compose/animation/AnimatedContentTransitionScopeImpl**->**(**)**
+HPLandroidx/compose/animation/EnterExitTransitionKt**->**(**)**
+HPLandroidx/compose/material3/OutlinedTextField**->**(**)**
+HPLandroidx/compose/material3/internal/TextFieldImplKt**->**(**)**
+HPLandroidx/compose/material3/ButtonElevation**->**(**)**
+HPLandroidx/compose/material3/ModalBottomSheetKt**->**(**)**
+HPLandroidx/compose/material3/internal/AnchoredDraggableState**->**(**)**
+HPLandroidx/compose/foundation/text/input/internal/RecordingInputConnection**->**(**)**
+HPLandroidx/navigationevent/NavigationEventProcessor**->**(**)**
+HPLandroidx/lifecycle/ViewModelProvider**->**(**)**
+HPLcom/tailscale/ipn/ui/navigation/PeerDetailsRoute**->**(**)**
+HPLcom/tailscale/ipn/ui/util/PeerCategorizer**->**(**)**
+HPLcom/tailscale/ipn/ui/viewModel/PeerDetailsViewModel**->**(**)**
+HPLcom/tailscale/ipn/ui/viewModel/PingViewModel**->**(**)**
+HPLcom/tailscale/ipn/ui/viewModel/DNSSettingsViewModel**->**(**)**
+HPLcom/tailscale/ipn/ui/viewModel/SettingsViewModel**->**(**)**

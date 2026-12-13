@@ -26,10 +26,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.tailscale.ipn.ui.dataSource.TaildropDataSourceImpl
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.theme.AppTheme
+import com.tailscale.ipn.ui.theme.configureWaymeshWindow
 import com.tailscale.ipn.ui.util.set
 import com.tailscale.ipn.ui.util.universalFit
 import com.tailscale.ipn.ui.view.TaildropView
@@ -44,6 +46,12 @@ import kotlinx.coroutines.withContext
 
 // ShareActivity is the entry point for Taildrop share intents
 class ShareActivity : ComponentActivity() {
+  companion object {
+    const val PREFERRED_PEER = "app.waymesh.android.PREFERRED_PEER"
+  }
+
+  private val preferred = androidx.compose.runtime.mutableStateOf<String?>(null)
+  private var fileJob: kotlinx.coroutines.Job? = null
   private val TAG = ShareActivity::class.simpleName
 
   private val requestedTransfers: StateFlow<List<Ipn.OutgoingFile>> = MutableStateFlow(emptyList())
@@ -51,6 +59,9 @@ class ShareActivity : ComponentActivity() {
   @OptIn(ExperimentalMaterial3Api::class)
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    App.get()
+    readRequest(intent)
+    configureWaymeshWindow()
     setContent {
       val dataSource = remember {
         TaildropDataSourceImpl(
@@ -78,7 +89,9 @@ class ShareActivity : ComponentActivity() {
                   )
                 }
             ) { innerPadding ->
-              Surface(modifier = Modifier.padding(innerPadding)) { TaildropView(dataSource) }
+              Surface(modifier = Modifier.padding(innerPadding)) {
+                TaildropView(dataSource, preferred.value)
+              }
             }
           }
         }
@@ -86,26 +99,39 @@ class ShareActivity : ComponentActivity() {
     }
   }
 
-  override fun onStart() {
-    super.onStart()
-    // Ensure our app instance is initialized
-    App.get()
-    lifecycleScope.launch { withContext(Dispatchers.IO) { loadFiles() } }
-  }
-
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    loadFiles()
+    readRequest(intent)
   }
 
-  // Loads the files from the intent.
-  fun loadFiles() {
-    if (intent == null) {
-      TSLog.e(TAG, "Share failure - No intent found")
-      return
+  private fun readRequest(request: Intent) {
+    fileJob?.cancel()
+    preferred.value = request.getStringExtra(PREFERRED_PEER)
+    requestedTransfers.set(emptyList())
+    fileJob = lifecycleScope.launch {
+      val files =
+          withContext(Dispatchers.IO) {
+            try {
+              loadFiles(request)
+            } catch (e: Exception) {
+              TSLog.w("ShareActivity", "Could not open share: " + e.javaClass.simpleName)
+              emptyList()
+            }
+          }
+      if (files.isEmpty()) {
+        android.widget.Toast.makeText(
+                this@ShareActivity,
+                R.string.wm_missing_file,
+                android.widget.Toast.LENGTH_LONG,
+            )
+            .show()
+        finish()
+      } else requestedTransfers.set(files)
     }
+  }
 
+  private fun loadFiles(intent: Intent): List<Ipn.OutgoingFile> {
     val act = intent.action
 
     val uris: List<Uri?>? =
@@ -140,8 +166,11 @@ class ShareActivity : ComponentActivity() {
                 val sizeCol = cursor.getColumnIndex(OpenableColumns.SIZE)
 
                 if (cursor.moveToFirst()) {
-                  val name: String = cursor.getString(nameCol) ?: generateFallbackName(uri)
-                  val size: Long = cursor.getLong(sizeCol)
+                  val name: String =
+                      (if (nameCol >= 0) cursor.getString(nameCol) else null)
+                          ?: generateFallbackName(uri)
+                  val size: Long =
+                      if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else -1
                   Ipn.OutgoingFile(Name = name, DeclaredSize = size).apply { this.uri = uri }
                 } else {
                   TSLog.e(TAG, "Cursor is empty for URI: $uri")
@@ -159,7 +188,7 @@ class ShareActivity : ComponentActivity() {
       TSLog.e(TAG, "Share failure - no files extracted from intent")
     }
 
-    requestedTransfers.set(pendingFiles)
+    return pendingFiles
   }
 
   private fun inlineShareFromIntent(intent: Intent): Ipn.OutgoingFile? {
@@ -172,7 +201,7 @@ class ShareActivity : ComponentActivity() {
     return try {
       val file = InlineShare.writeToCache(applicationContext, kind, text)
       Ipn.OutgoingFile(Name = file.name, DeclaredSize = file.length()).apply {
-        this.uri = Uri.fromFile(file)
+        this.uri = file.toUri()
         this.inlineShare = InlineShare(kind = kind, content = text)
       }
     } catch (e: Exception) {
@@ -185,7 +214,7 @@ class ShareActivity : ComponentActivity() {
     // Patterns.WEB_URL covers http(s)://, ftp://, www., bare hostnames. Use .matches()
     // so a URL embedded in a sentence stays TEXT.
     if (Patterns.WEB_URL.matcher(text).matches()) {
-      val scheme = runCatching { Uri.parse(text) }.getOrNull()?.scheme
+      val scheme = runCatching { text.toUri() }.getOrNull()?.scheme
       if (scheme != null && scheme != "file") return InlineShare.Kind.URL
     }
     // Opaque schemes (tel:, sms:, mailto:, ssh:, magnet:, geo:, tailscale:, …) have
@@ -193,7 +222,7 @@ class ShareActivity : ComponentActivity() {
     // and parses to a non-file scheme with a non-empty body. The whitespace gate keeps
     // "see: this thing" out without us having to maintain a scheme allowlist.
     if (text.none { it.isWhitespace() }) {
-      val parsed = runCatching { Uri.parse(text) }.getOrNull()
+      val parsed = runCatching { text.toUri() }.getOrNull()
       val scheme = parsed?.scheme?.lowercase()
       if (scheme != null && scheme != "file" && !parsed.schemeSpecificPart.isNullOrBlank()) {
         return InlineShare.Kind.URL

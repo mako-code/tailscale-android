@@ -15,7 +15,7 @@ class InstalledAppsManager(
 ) {
   fun fetchInstalledApps(): List<InstalledApp> {
     return packageManager
-        .getInstalledApplications(PackageManager.GET_META_DATA)
+        .getInstalledApplications(0)
         .filter(appIsIncluded)
         .map {
           InstalledApp(

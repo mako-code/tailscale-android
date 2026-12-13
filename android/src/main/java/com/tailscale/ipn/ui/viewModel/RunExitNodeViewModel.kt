@@ -9,7 +9,6 @@ import androidx.lifecycle.viewModelScope
 import com.tailscale.ipn.ui.dataSource.RunExitNodeDataSource
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.util.AdvertisedRoutesHelper
-import com.tailscale.ipn.util.TSLog
 import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,17 +46,18 @@ class RunExitNodeViewModel(
     }
   }
 
-  suspend fun setRunningExitNode(isOn: Boolean) {
-    val currentPrefs = lastPrefs ?: return
+  suspend fun setRunningExitNode(isOn: Boolean): Result<Ipn.Prefs> {
+    val currentPrefs =
+        dataSource.prefs.value
+            ?: return Result.failure(IllegalStateException("Missing preferences"))
 
-    suspendCancellableCoroutine<Unit> { continuation ->
+    return suspendCancellableCoroutine { continuation ->
       dataSource.setRunningExitNode(
           scope = viewModelScope,
           currentPrefs = currentPrefs,
           isOn = isOn,
       ) { result ->
-        TSLog.d("RunExitNodeViewModel", "Edited prefs: $result")
-        continuation.resume(Unit)
+        continuation.resume(result)
       }
     }
   }

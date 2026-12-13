@@ -1,346 +1,159 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Waymesh contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 package com.tailscale.ipn.ui.view
 
-// TODO(angott): must mention usage of com.patrykandpatrick.vico library in LICENSES
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
-import com.patrykandpatrick.vico.compose.cartesian.axis.HorizontalAxis
-import com.patrykandpatrick.vico.compose.cartesian.axis.VerticalAxis
-import com.patrykandpatrick.vico.compose.cartesian.axis.rememberAxisGuidelineComponent
-import com.patrykandpatrick.vico.compose.cartesian.axis.rememberAxisLabelComponent
-import com.patrykandpatrick.vico.compose.cartesian.data.CartesianChartModelProducer
-import com.patrykandpatrick.vico.compose.cartesian.data.CartesianLayerRangeProvider
-import com.patrykandpatrick.vico.compose.cartesian.data.CartesianValueFormatter
-import com.patrykandpatrick.vico.compose.cartesian.data.lineModel
-import com.patrykandpatrick.vico.compose.cartesian.layer.CartesianLayerPadding
-import com.patrykandpatrick.vico.compose.cartesian.layer.LineCartesianLayer
-import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
-import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
-import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
-import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
-import com.patrykandpatrick.vico.compose.common.Fill
-import com.patrykandpatrick.vico.compose.common.Insets
-import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
 import com.tailscale.ipn.R
-import com.tailscale.ipn.ui.model.Tailcfg
-import com.tailscale.ipn.ui.theme.AppTheme
+import com.tailscale.ipn.ui.components.*
+import com.tailscale.ipn.ui.theme.motionEnabled
 import com.tailscale.ipn.ui.util.ConnectionMode
 import com.tailscale.ipn.ui.viewModel.PingViewModel
-import java.text.DecimalFormat
-import kotlinx.coroutines.runBlocking
 
 @Composable
 fun PingView(model: PingViewModel = viewModel()) {
-  val connectionMode: ConnectionMode by
-      model.connectionMode.collectAsState(initial = ConnectionMode.NotConnected())
-  val peer: Tailcfg.Node? by model.peer.collectAsState()
-  val lastLatencyValue: String by model.lastLatencyValue.collectAsState()
-  val pingValues: List<Double> by model.latencyValues.collectAsState()
-  val errorMessage: String? by model.errorMessage.collectAsState()
-
-  val modelProducer = remember { CartesianChartModelProducer() }
-
-  LaunchedEffect(pingValues) {
-    modelProducer.runTransaction {
-      if (pingValues.isNotEmpty()) {
-        lineModel {
-          series(
-              x = pingValues.indices.map { it + 1 },
-              y = pingValues,
-          )
-        }
-      }
-    }
-  }
-
+  val node by model.peer.collectAsStateWithLifecycle()
+  val peer = node ?: return
+  val running by model.running.collectAsStateWithLifecycle()
+  LifecycleStartEffect(model) { onStopOrDispose { model.stopProbing() } }
   Column(
+      Modifier.fillMaxWidth()
+          .navigationBarsPadding()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 20.dp, vertical = 18.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 36.dp),
   ) {
-    Row {
-      Column {
-        Text(
-            stringResource(R.string.pinging_node_name, peer?.ComputedName ?: "???"),
-            fontStyle = MaterialTheme.typography.titleLarge.fontStyle,
-            fontWeight = FontWeight.Bold,
-        )
-        if (pingValues.isNotEmpty()) {
-          AnimatedContent(targetState = connectionMode, contentKey = { it.contentKey() }) {
-              targetConnectionMode ->
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-              Icon(
-                  painter = painterResource(id = targetConnectionMode.iconDrawable()),
-                  contentDescription = null,
-                  tint = targetConnectionMode.color(),
-              )
-              Text(
-                  targetConnectionMode.titleString(),
-                  fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                  color = targetConnectionMode.color(),
-              )
-            }
-          }
-        }
-      }
-
-      AnimatedContent(
-          targetState = lastLatencyValue,
-          transitionSpec = {
-            // The new value slides down and fades in, while the previous value slides down
-            // and fades out.
-            (slideInVertically { height -> -height } + fadeIn())
-                .togetherWith(slideOutVertically { height -> height } + fadeOut())
-                .using(SizeTransform(clip = false))
-          },
-      ) { latency ->
-        Text(
-            latency,
-            fontFamily = FontFamily.Monospace,
-            fontSize = MaterialTheme.typography.titleLarge.fontSize,
-            textAlign = TextAlign.Right,
-            modifier = Modifier.fillMaxWidth(),
-        )
-      }
+    Text(
+        stringResource(R.string.pinging_node_name, peer.displayName),
+        style = MaterialTheme.typography.titleLarge,
+    )
+    RouteDiagram(
+        listOf(
+            R.drawable.wm_phone to stringResource(R.string.wm_this_device),
+            peer.deviceIcon() to peer.displayName,
+        ),
+        running,
+    )
+    PingMeasurements(model)
+    FilledTonalButton(
+        onClick = { if (running) model.stopProbing() else model.startPing(peer) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+    ) {
+      Text(stringResource(if (running) R.string.stop else R.string.wm_again))
     }
+  }
+}
 
-    if (pingValues.isNotEmpty()) {
-      PingChart(
-          pingValues = pingValues,
-          modelProducer = modelProducer,
+// A reply updates only this panel. The diagram, controls and scrolling
+// container stay composed for the duration of a probe series.
+@Composable
+private fun PingMeasurements(model: PingViewModel) {
+  val values by model.latencyValues.collectAsStateWithLifecycle()
+  val error by model.errorMessage.collectAsStateWithLifecycle()
+  val mode by model.connectionMode.collectAsStateWithLifecycle()
+  val last by model.lastLatencyValue.collectAsStateWithLifecycle()
+  val animate = motionEnabled()
+  Panel {
+    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+      // Keep a line for the route so the first reply doesn't move the sheet
+      // while it is still animating into place.
+      Text(
+          if (mode is ConnectionMode.NotConnected) stringResource(R.string.wm_connection)
+          else mode.titleString(),
+          color = MaterialTheme.colorScheme.primary,
       )
-    } else {
-      errorMessage?.also { error ->
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement =
-                Arrangement.spacedBy(6.dp, alignment = Alignment.CenterVertically),
-            modifier = Modifier.fillMaxWidth().height(200.dp),
-        ) {
-          Icon(
-              painter = painterResource(id = R.drawable.warning),
-              modifier = Modifier.size(48.dp),
-              contentDescription = null,
-              tint = Color.Red,
-          )
-          Text(
-              stringResource(id = R.string.pingFailed),
-              fontSize = MaterialTheme.typography.titleMedium.fontSize,
-              fontFamily = MaterialTheme.typography.titleMedium.fontFamily,
-              fontWeight = FontWeight.Bold,
-              textAlign = TextAlign.Center,
-              color = Color.Red,
-          )
-          Text(
-              error,
-              textAlign = TextAlign.Center,
-              color = Color.Red,
-          )
-        }
+      PingChart(values, animate)
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Metric(R.string.wm_latest, last.ifEmpty { "—" }, animate)
+        Metric(
+            R.string.wm_average,
+            if (values.isEmpty()) "—" else "%.1f ms".format(values.average()),
+            animate,
+        )
+        Metric(R.string.wm_replies, values.size.toString(), animate)
       }
-          ?: run {
-            Column(
-                modifier = Modifier.fillMaxWidth().height(200.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-              TailscaleLogoView(
-                  true,
-                  usesOnBackgroundColors = false,
-                  Modifier.size(36.dp).alpha(0.4f),
-              )
-            }
-          }
+      if (error != null) Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
     }
   }
 }
 
 @Composable
-private fun PingChart(
-    pingValues: List<Double>,
-    modelProducer: CartesianChartModelProducer,
-    modifier: Modifier = Modifier,
-) {
-  val circlePoint =
-      rememberShapeComponent(
-          shape = CircleShape,
-          fill = Fill(MaterialTheme.colorScheme.background),
-          strokeFill = Fill(MaterialTheme.colorScheme.surfaceTint),
-          strokeThickness = 2.dp,
-      )
-
-  // Pads lowest/highest values by 5 instead of lots of empty space 0-lowest value
-  val rangeProvider =
-      CartesianLayerRangeProvider.fixed(
-          minY = (pingValues.minOrNull() ?: 0.0).let { (it - 5.0).coerceAtLeast(0.0) },
-          maxY = (pingValues.maxOrNull() ?: 0.0) + 5.0,
-      )
-
-  val lineProvider =
-      LineCartesianLayer.LineProvider.series(
-          LineCartesianLayer.rememberLine(
-              fill = LineCartesianLayer.LineFill.single(Fill(MaterialTheme.colorScheme.primary)),
-              areaFill =
-                  LineCartesianLayer.AreaFill.single(
-                      Fill(
-                          Brush.verticalGradient(
-                              colors =
-                                  listOf(
-                                      MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                                      MaterialTheme.colorScheme.primary.copy(alpha = 0f),
-                                  )
-                          )
-                      )
-                  ),
-              pointProvider =
-                  LineCartesianLayer.PointProvider.single(
-                      LineCartesianLayer.Point(
-                          component = circlePoint,
-                          size = 10.dp,
-                      )
-                  ),
-              interpolator = remember { LineCartesianLayer.Interpolator.cubic() },
-          )
-      )
-
-  val verticalAxis =
-      VerticalAxis.rememberStart(
-          valueFormatter =
-              remember {
-                CartesianValueFormatter { _, value, _ ->
-                  DecimalFormat("#;−#").format(value) + " ms"
-                }
-              },
-          itemPlacer = remember { VerticalAxis.ItemPlacer.count(count = { 5 }) },
-          label =
-              rememberAxisLabelComponent(
-                  style =
-                      TextStyle(
-                          color = MaterialTheme.colorScheme.secondary,
-                          fontFamily = FontFamily.Monospace,
-                          fontSize = 12.sp,
-                      ),
-                  padding = Insets(end = 8.dp),
-              ),
-          guideline =
-              rememberAxisGuidelineComponent(
-                  fill = Fill(MaterialTheme.colorScheme.secondaryContainer),
-              ),
-      )
-
-  val horizontalAxis =
-      HorizontalAxis.rememberBottom(
-          itemPlacer = remember { HorizontalAxis.ItemPlacer.segmented(shiftExtremeLines = false) }
-      )
-
-  // Each interval is 40.dp spacing + 10.dp point diameter.
-  // Reserve half at each edge and cancel Vico's built-in 5.dp point-radius padding.
-  val layerPadding =
-      CartesianLayerPadding(
-          scalableStart = 25.dp,
-          scalableEnd = 25.dp,
-          unscalableStart = (-5).dp,
-          unscalableEnd = (-5).dp,
-      )
-
-  CartesianChartHost(
-      modifier = modifier,
-      chart =
-          rememberCartesianChart(
-              rememberLineCartesianLayer(
-                  rangeProvider = rangeProvider,
-                  lineProvider = lineProvider,
-                  pointSpacing = 40.dp,
-              ),
-              startAxis = verticalAxis,
-              bottomAxis = horizontalAxis,
-              layerPadding = { layerPadding },
-          ),
-      modelProducer = modelProducer,
-      scrollState = rememberVicoScrollState(scrollEnabled = false),
-      animationSpec = null,
-  )
+private fun Metric(id: Int, value: String, animate: Boolean) {
+  Column {
+    Text(
+        stringResource(id),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    // Animate opacity only. Animating each metric's width forces the other
+    // columns and the sheet to be measured on every frame of every reply.
+    if (animate) {
+      Crossfade(value, animationSpec = tween(220), label = "Ping measurement") {
+        Text(it, style = MaterialTheme.typography.titleMedium)
+      }
+    } else Text(value, style = MaterialTheme.typography.titleMedium)
+  }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Preview(showSystemUi = true)
+// Bounded to ten real replies. No chart engine, axes layout, scrolling or synthetic samples.
 @Composable
-private fun PingChartPreview() {
-  val pingValues = listOf(45.0, 62.0, 48.0, 80.0, 55.0, 42.0, 60.0, 51.0, 47.0, 53.0)
-  val modelProducer = remember {
-    CartesianChartModelProducer().also { producer ->
-      // Previews need chart data populated synchronously.
-      runBlocking {
-        producer.runTransaction {
-          lineModel {
-            series(
-                x = pingValues.indices.map { it + 1 },
-                y = pingValues,
-            )
-          }
-        }
+private fun PingChart(values: List<Double>, animate: Boolean) {
+  val colors = MaterialTheme.colorScheme
+  val stroke = colors.primary
+  val shade =
+      remember(stroke) {
+        Brush.verticalGradient(listOf(stroke.copy(alpha = .2f), Color.Transparent))
       }
+  // Discard the previous run's animation at reset. Otherwise the next
+  // series can briefly draw backwards from the last probe's position.
+  val index =
+      if (animate && values.isNotEmpty())
+          animateFloatAsState(values.lastIndex.toFloat(), tween(320), label = "New reply")
+      else null
+  val max = remember(values) { (values.maxOrNull() ?: 1.0).coerceAtLeast(1.0) * 1.15 }
+  val path = remember { Path() }
+  val density = LocalDensity.current
+  val line = remember(density) { with(density) { Stroke(2.dp.toPx(), cap = StrokeCap.Round) } }
+  Canvas(Modifier.fillMaxWidth().height(104.dp).graphicsLayer()) {
+    repeat(3) {
+      val y = size.height * (it + .5f) / 3
+      drawLine(colors.outlineVariant, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
     }
-  }
-
-  AppTheme {
-    Box(Modifier.fillMaxSize()) {
-      ModalBottomSheet(
-          onDismissRequest = {},
-          sheetState =
-              rememberModalBottomSheetState(
-                  skipPartiallyExpanded = true,
-              ),
-      ) {
-        PingChart(
-            pingValues = pingValues,
-            modelProducer = modelProducer,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 36.dp),
-        )
-      }
-    }
+    if (values.isEmpty()) return@Canvas
+    fun y(i: Int) = size.height * (1 - values[i] / max).toFloat()
+    path.reset()
+    path.moveTo(0f, y(0))
+    val dx = size.width / 9f
+    val pos = index?.value?.coerceIn(0f, values.lastIndex.toFloat()) ?: values.lastIndex.toFloat()
+    val end = pos.toInt()
+    for (i in 1..end) path.lineTo(i * dx, y(i))
+    val lastY = y(end) + (y((end + 1).coerceAtMost(values.lastIndex)) - y(end)) * (pos - end)
+    path.lineTo(pos * dx, lastY)
+    drawPath(path, stroke, style = line)
+    path.lineTo(pos * dx, size.height)
+    path.lineTo(0f, size.height)
+    path.close()
+    drawPath(path, shade)
+    drawCircle(stroke, 4.dp.toPx(), Offset(pos * dx, lastY))
   }
 }

@@ -20,6 +20,8 @@ import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -50,8 +52,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -122,6 +128,12 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
         NotificationManagerCompat.IMPORTANCE_MIN,
     )
     createNotificationChannel(
+        LIVE_CHANNEL_ID,
+        getString(R.string.wm_live_title),
+        getString(R.string.wm_live_channel),
+        NotificationManagerCompat.IMPORTANCE_LOW,
+    )
+    createNotificationChannel(
         FILE_CHANNEL_ID,
         getString(R.string.taildrop_file_transfers),
         getString(R.string.notifications_delivered_when_a_file_is_received_using_taildrop),
@@ -181,65 +193,83 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
     } else {
       startLibtailscale(this.filesDir.absolutePath, hardwareAttestation)
     }
-    healthNotifier = HealthNotifier(Notifier.health, Notifier.state, applicationScope)
+    healthNotifier =
+        HealthNotifier(Notifier.health, Notifier.state, applicationScope, notificationManager)
     favoritesManager = FavoritesManager(Notifier.state, Notifier.netmap, applicationScope)
     connectivityManager = this.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     NetworkChangeCallback.monitorDnsChanges(connectivityManager, dns)
     initViewModels()
+    Everyday.start(this)
     applicationScope.launch {
-      val restrictionsManager =
-          getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-      MDMSettings.update(get(), restrictionsManager)
-    }
-    applicationScope.launch {
-      Notifier.state.collect { _ ->
-        combine(Notifier.state, MDMSettings.forceEnabled.flow, Notifier.prefs, Notifier.netmap) {
-                state,
-                forceEnabled,
-                prefs,
-                netmap ->
-              Triple(state, forceEnabled, getExitNodeName(prefs, netmap))
-            }
-            .distinctUntilChanged()
-            .collect { (state, hideDisconnectAction, exitNodeName) ->
-              val ableToStartVPN = state > Ipn.State.NeedsMachineAuth
-              // If VPN is stopped, show a disconnected notification. If it is running as a
-              // foreground
-              // service, IPNService will show a connected notification.
-              if (state == Ipn.State.Stopped) {
-                notifyStatus(vpnRunning = false, hideDisconnectAction = hideDisconnectAction.value)
-              }
-              val vpnRunning = state == Ipn.State.Starting || state == Ipn.State.Running
-              updateConnStatus(ableToStartVPN)
-              QuickToggleService.setVPNRunning(vpnRunning)
-              // Update notification status when VPN is running
-              if (vpnRunning) {
-                notifyStatus(
-                    vpnRunning = true,
-                    hideDisconnectAction = hideDisconnectAction.value,
-                    exitNodeName = exitNodeName,
-                )
-              }
-            }
-      }
-    }
-    applicationScope.launch {
-      combine(Notifier.netmap, MDMSettings.keyExpirationNotice.flow) { netmap, keyExpirationNotice
-            ->
-            Triple(
-                netmap?.SelfNode?.KeyExpiry,
-                netmap?.SelfNode?.keyDoesNotExpire,
-                keyExpirationNotice.value,
-            )
+      combine(
+              Notifier.state,
+              MDMSettings.forceEnabled.flow,
+              Notifier.prefs,
+              Notifier.netmap,
+              appViewModel.vpnActive,
+          ) { state, forceEnabled, prefs, netmap, active ->
+            Triple(state to active, forceEnabled, getExitNodeName(prefs, netmap))
           }
           .distinctUntilChanged()
-          .collect {
-            val self = Notifier.netmap.value?.SelfNode
-            if (self == null) {
-              KeyExpiryNotificationScheduler.cancel(this@App)
-            } else {
-              KeyExpiryNotificationScheduler.schedule(this@App, self)
+          .combine(liveStatus) { snapshot, _ -> snapshot }
+          .collect { (connection, hideDisconnectAction, exitNodeName) ->
+            val (state, active) = connection
+            connectedSince =
+                connectionStart(
+                    connectedSince,
+                    state,
+                    active,
+                    android.os.SystemClock.elapsedRealtime(),
+                )
+            val ableToStartVPN = state > Ipn.State.NeedsMachineAuth
+            // One notification ID for the entire VPN lifecycle. Remove stale
+            // status after logout or a stop, never leave a separate timer behind.
+            if (state == Ipn.State.NeedsMachineAuth) {
+              notifyStatus(
+                  buildStatusNotification(false, true, null, R.string.machine_auth_required)
+              )
             }
+            if (
+                state == Ipn.State.Stopped ||
+                    state == Ipn.State.NeedsLogin ||
+                    state == Ipn.State.InUseOtherUser
+            ) {
+              notificationManager.cancel(STATUS_NOTIFICATION_ID)
+            }
+            val vpnRunning = state == Ipn.State.Starting || state == Ipn.State.Running
+            updateConnStatus(ableToStartVPN)
+            QuickToggleService.setVPNRunning(vpnRunning && active)
+            // Update notification status when VPN is running
+            if (vpnRunning) {
+              notifyStatus(
+                  vpnRunning = true,
+                  hideDisconnectAction = hideDisconnectAction.value,
+                  exitNodeName = exitNodeName,
+                  starting = state != Ipn.State.Running || !active,
+              )
+            }
+          }
+    }
+    applicationScope.launch {
+      combine(Notifier.netmap, MDMSettings.keyExpirationNotice.flow, Notifier.state) {
+              netmap,
+              notice,
+              state ->
+            val self = netmap?.SelfNode
+            when {
+              state == Ipn.State.NeedsLogin || state == Ipn.State.InUseOtherUser ->
+                  Pair(null, notice.value)
+              // A worker can start the app before the initial network map arrives.
+              // Don't cancel a previously scheduled warning during that interval.
+              self == null || state == Ipn.State.NoState -> null
+              else -> Pair(self.KeyExpiry?.takeUnless { self.keyDoesNotExpire }, notice.value)
+            }
+          }
+          .filterNotNull()
+          .distinctUntilChanged()
+          .collect { (expiry, notice) ->
+            if (expiry == null) KeyExpiryNotificationScheduler.cancel(this@App)
+            else KeyExpiryNotificationScheduler.schedule(this@App, expiry, notice)
           }
     }
     TSLog.init(this)
@@ -263,24 +293,25 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
             .get(AppViewModel::class.java)
   }
 
-  fun setWantRunning(wantRunning: Boolean, onSuccess: (() -> Unit)? = null) {
-    val callback: (Result<Ipn.Prefs>) -> Unit = { result ->
-      result.fold(
-          onSuccess = { onSuccess?.invoke() },
-          onFailure = { error ->
-            TSLog.d("TAG", "Set want running: failed to update preferences: ${error.message}")
-          },
-      )
+  private val runningPreferences by lazy {
+    RunningPreferenceWriter(applicationScope) { desired, completion ->
+      Client(applicationScope).editPrefs(Ipn.MaskedPrefs().apply { WantRunning = desired }) { result
+        ->
+        completion(result.map { Unit })
+      }
     }
-    Client(applicationScope)
-        .editPrefs(Ipn.MaskedPrefs().apply { WantRunning = wantRunning }, callback)
+  }
+
+  fun setWantRunning(wantRunning: Boolean) {
+    runningPreferences.submit(wantRunning)
   }
 
   // encryptToPref a byte array of data using the Jetpack Security
   // library and writes it to a global encrypted preference store.
   @Throws(IOException::class, GeneralSecurityException::class)
   override fun encryptToPref(prefKey: String?, plaintext: String?) {
-    getEncryptedPrefs().edit().putString(prefKey, plaintext).commit()
+    // Native state writes must be durable before returning across the bridge.
+    getEncryptedPrefs().edit(commit = true) { putString(prefKey, plaintext) }
   }
 
   // decryptFromPref decrypts a encrypted preference using the Jetpack Security
@@ -301,10 +332,11 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
     return org.json.JSONArray(keys).toString()
   }
 
-  @Throws(IOException::class, GeneralSecurityException::class)
-  fun getEncryptedPrefs(): SharedPreferences {
+  // Reuse the thread-safe preferences handle. Opening it repeats Android
+  // Keystore and keyset initialization on every policy and state read.
+  private val statePreferences: SharedPreferences by lazy {
     val key = MasterKey.Builder(this).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-    return EncryptedSharedPreferences.create(
+    EncryptedSharedPreferences.create(
         this,
         "secret_shared_prefs",
         key,
@@ -313,9 +345,12 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
     )
   }
 
+  @Throws(IOException::class, GeneralSecurityException::class)
+  fun getEncryptedPrefs(): SharedPreferences = statePreferences
+
   fun getStoredDirectoryUri(): Uri? {
     val uriString = getEncryptedPrefs().getString(PREF_KEY_SAF_URI, null)
-    return uriString?.let { Uri.parse(it) }
+    return uriString?.toUri()
   }
 
   /*
@@ -325,7 +360,6 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
    */
   private fun updateConnStatus(ableToStartVPN: Boolean) {
     setAbleToStartVPN(ableToStartVPN)
-    QuickToggleService.updateTile()
     TSLog.d("App", "Set Tile Ready: $ableToStartVPN")
   }
 
@@ -554,11 +588,14 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
  * effects from starting the Go backend (such as launching the VPN).
  */
 open class UninitializedApp : Application() {
+  protected val notificationManager by lazy { NotificationManagerCompat.from(this) }
+
   companion object {
     const val TAG = "UninitializedApp"
     const val STATUS_NOTIFICATION_ID = 1
     const val STATUS_EXIT_NODE_FAILURE_NOTIFICATION_ID = 2
     const val STATUS_CHANNEL_ID = "tailscale-status"
+    const val LIVE_CHANNEL_ID = "waymesh-connected"
     // Key for shared preference that tracks whether or not we're able to start
     // the VPN (i.e. we're logged in and machine is authorized).
     private const val ABLE_TO_START_VPN_KEY = "ableToStartVPN"
@@ -575,9 +612,10 @@ open class UninitializedApp : Application() {
     // File for shared preferences that are not encrypted.
     private const val UNENCRYPTED_PREFERENCES = "unencrypted"
     private lateinit var appInstance: UninitializedApp
-    lateinit var notificationManager: NotificationManagerCompat
 
-    lateinit var appViewModel: AppViewModel
+    @Volatile lateinit var appViewModel: AppViewModel
+
+    private fun activeTunnel() = ::appViewModel.isInitialized && appViewModel.vpnActive.value
 
     @JvmStatic
     fun get(): UninitializedApp {
@@ -597,12 +635,16 @@ open class UninitializedApp : Application() {
     }
   }
 
+  // An incoming boundary event can wake a cold process without a tunnel.
+  fun hasActiveVpn(): Boolean = activeTunnel()
+
   protected fun setUnprotectedInstance(instance: UninitializedApp) {
     appInstance = instance
   }
 
   protected fun setAbleToStartVPN(rdy: Boolean) {
-    getUnencryptedPrefs().edit().putBoolean(ABLE_TO_START_VPN_KEY, rdy).apply()
+    if (isAbleToStartVPN() != rdy)
+        getUnencryptedPrefs().edit { putBoolean(ABLE_TO_START_VPN_KEY, rdy) }
   }
 
   /** This function can be called without initializing the App. */
@@ -614,12 +656,17 @@ open class UninitializedApp : Application() {
     return getSharedPreferences(UNENCRYPTED_PREFERENCES, MODE_PRIVATE)
   }
 
-  /**
-   * Starts IPNService as a foreground service without creating a VPN tunnel. This prevents Android
-   * from freezing the process and restricting network access during interactive login while the
-   * user completes auth in the browser.
-   */
+  // Only the temporary sign-in service observes this. A VPN start
+  // cancels the waiter before requesting a tunnel.
+  internal val awaitingBrowser = MutableStateFlow(false)
+
+  fun releaseLoginService() {
+    if (Notifier.state.value == Ipn.State.NeedsLogin || Notifier.state.value == Ipn.State.Stopped)
+        awaitingBrowser.value = false
+  }
+
   fun startForegroundForLogin() {
+    awaitingBrowser.value = true
     val intent =
         Intent(this, IPNService::class.java).apply {
           action = IPNService.ACTION_START_FOREGROUND_ONLY
@@ -627,18 +674,27 @@ open class UninitializedApp : Application() {
     try {
       startForegroundService(intent)
     } catch (e: Exception) {
+      awaitingBrowser.value = false
       TSLog.e(TAG, "startForegroundForLogin hit exception: $e")
     }
   }
 
-  fun startVPN() {
-    val intent = Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_START_VPN }
+  fun startVPN() = sendVpnStart(null)
+
+  internal fun startAutomaticVPN(deadline: Long = 0) = sendVpnStart(deadline)
+
+  private fun sendVpnStart(deadline: Long?) {
+    val intent =
+        Intent(this, IPNService::class.java).apply {
+          action = IPNService.ACTION_START_VPN
+          if (deadline != null) putExtra(IPNService.AUTO_DEADLINE, deadline)
+        }
     // FLAG_UPDATE_CURRENT ensures that if the intent is already pending, the existing intent will
     // be updated rather than creating multiple redundant instances.
     val pendingIntent =
         PendingIntent.getForegroundService(
             this,
-            0,
+            if (deadline == null) 0 else 1,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or
                 PendingIntent.FLAG_IMMUTABLE, // FLAG_IMMUTABLE for Android 12+
@@ -658,6 +714,7 @@ open class UninitializedApp : Application() {
   }
 
   fun stopVPN() {
+    Everyday.holdAutomation(true)
     val intent = Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_STOP_VPN }
     try {
       startService(intent)
@@ -683,50 +740,91 @@ open class UninitializedApp : Application() {
   fun createNotificationChannel(id: String, name: String, description: String, importance: Int) {
     val channel = NotificationChannel(id, name, importance)
     channel.description = description
-    notificationManager = NotificationManagerCompat.from(this)
     notificationManager.createNotificationChannel(channel)
+  }
+
+  private val livePreference by lazy {
+    val prefs = getUnencryptedPrefs()
+    MutableStateFlow(
+        ConnectionDisplay(
+            timer = prefs.getBoolean(StatusOption.Timer.preference, false),
+            chip = prefs.getBoolean(StatusOption.Chip.preference, false),
+        )
+    )
+  }
+  internal val liveStatus by lazy { livePreference.asStateFlow() }
+  @Volatile internal var connectedSince: Long? = null
+
+  @Volatile private var dismissedSession: Long? = null
+
+  internal fun setLiveStatus(option: StatusOption, enabled: Boolean) {
+    getUnencryptedPrefs().edit { putBoolean(option.preference, enabled) }
+    if (enabled && option == StatusOption.Chip) dismissedSession = null
+    livePreference.update { it.withOption(option, enabled) }
+  }
+
+  internal fun hideStatusChip(session: Long, dismissed: Boolean) {
+    if (session != connectedSince) return
+    if (dismissed) dismissedSession = session else setLiveStatus(StatusOption.Chip, false)
   }
 
   fun notifyStatus(
       vpnRunning: Boolean,
       hideDisconnectAction: Boolean,
       exitNodeName: String? = null,
+      starting: Boolean = false,
   ) {
-    notifyStatus(buildStatusNotification(vpnRunning, hideDisconnectAction, exitNodeName))
+    // Respect dismissal across network-map and exit-node updates. The service
+    // still posts its required foreground notification on a new start.
+    if (!starting && vpnRunning && connectedSince != null && dismissedSession == connectedSince)
+        return
+    notifyStatus(
+        buildStatusNotification(
+            vpnRunning,
+            hideDisconnectAction,
+            exitNodeName,
+            if (starting) R.string.starting else null,
+        )
+    )
   }
 
-  fun notifyStatus(notification: Notification) {
+  fun notifyStatus(notification: Notification, id: Int = STATUS_NOTIFICATION_ID) {
     if (
-        ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
+        android.os.Build.VERSION.SDK_INT >= 33 &&
+            ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
     ) {
-      // TODO: Consider calling
-      //    ActivityCompat#requestPermissions
-      // here to request the missing permissions, and then overriding
-      //   public void onRequestPermissionsResult(int requestCode, String[] permissions,
-      //                                          int[] grantResults)
-      // to handle the case where the user grants the permission. See the documentation
-      // for ActivityCompat#requestPermissions for more details.
       return
     }
-    notificationManager.notify(STATUS_NOTIFICATION_ID, notification)
+    notificationManager.notify(id, notification)
   }
 
   fun buildStatusNotification(
       vpnRunning: Boolean,
       hideDisconnectAction: Boolean,
       exitNodeName: String? = null,
+      titleOverride: Int? = null,
   ): Notification {
-    val title = getString(if (vpnRunning) R.string.connected else R.string.not_connected)
+    val title =
+        getString(titleOverride ?: if (vpnRunning) R.string.connected else R.string.not_connected)
+    val session = connectedSince?.takeIf { titleOverride == null && vpnRunning }
+    val display =
+        liveStatus.value.forSession(session, Build.VERSION.SDK_INT >= 36, dismissedSession)
+    val since = session?.takeIf { display.timer }
+    val promote = display.chip
     val message =
-        if (vpnRunning && exitNodeName != null) {
-          getString(R.string.using_exit_node, exitNodeName)
-        } else null
+        when {
+          titleOverride != null || !vpnRunning -> null
+          exitNodeName != null -> getString(R.string.using_exit_node, exitNodeName)
+          since != null || promote -> getString(R.string.wm_live_direct)
+          else -> null
+        }
     val icon = if (vpnRunning) R.drawable.ic_notification else R.drawable.ic_notification_disabled
     val action =
         if (vpnRunning) IPNReceiver.INTENT_DISCONNECT_VPN else IPNReceiver.INTENT_CONNECT_VPN
     val actionLabel = getString(if (vpnRunning) R.string.disconnect else R.string.connect)
-    val buttonIntent = Intent(this, IPNReceiver::class.java).apply { this.action = action }
+    val buttonIntent =
+        Intent(this, NotificationActionReceiver::class.java).apply { this.action = action }
     val pendingButtonIntent: PendingIntent =
         PendingIntent.getBroadcast(
             this,
@@ -736,7 +834,7 @@ open class UninitializedApp : Application() {
         )
     val intent =
         Intent(this, MainActivity::class.java).apply {
-          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
     val pendingIntent: PendingIntent =
         PendingIntent.getActivity(
@@ -746,20 +844,44 @@ open class UninitializedApp : Application() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     val builder =
-        NotificationCompat.Builder(this, STATUS_CHANNEL_ID)
+        NotificationCompat.Builder(
+                this,
+                if (since != null || promote) LIVE_CHANNEL_ID else STATUS_CHANNEL_ID,
+            )
             .setSmallIcon(icon)
             .setContentTitle(title)
             .setContentText(message)
             .setAutoCancel(!vpnRunning)
-            .setOnlyAlertOnce(!vpnRunning)
-            .setOngoing(false)
+            .setOnlyAlertOnce(true)
+            .setOngoing(vpnRunning)
+            .setShowWhen(since != null)
+            .setUsesChronometer(since != null)
+            .apply {
+              // System UI ticks the chronometer. No periodic service work or wakeups.
+              if (since != null)
+                  setWhen(
+                      System.currentTimeMillis() -
+                          (android.os.SystemClock.elapsedRealtime() - since)
+                  )
+            }
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
-    if (!vpnRunning || !hideDisconnectAction) {
+    if (titleOverride != R.string.machine_auth_required && (!vpnRunning || !hideDisconnectAction)) {
       builder.addAction(
           NotificationCompat.Action.Builder(0, actionLabel, pendingButtonIntent).build()
       )
+    }
+    if (promote && session != null) {
+      builder
+          .setRequestPromotedOngoing(true)
+          .setShortCriticalText(getString(R.string.wm_chip_label))
+          .setDeleteIntent(StatusChipReceiver.intent(this, session, dismissed = true))
+          .addAction(
+              0,
+              getString(R.string.wm_chip_off),
+              StatusChipReceiver.intent(this, session, dismissed = false),
+          )
     }
     return builder.build()
   }
@@ -772,33 +894,33 @@ open class UninitializedApp : Application() {
       return true
     }
 
-    return getUnencryptedPrefs().getBoolean(IS_CLIENT_LOGGING_ENABLED_KEY, true)
+    return getUnencryptedPrefs().getBoolean(IS_CLIENT_LOGGING_ENABLED_KEY, false)
   }
 
   fun updateIsClientLoggingEnabled(value: Boolean) {
-    getUnencryptedPrefs().edit().putBoolean(IS_CLIENT_LOGGING_ENABLED_KEY, value).apply()
+    getUnencryptedPrefs().edit { putBoolean(IS_CLIENT_LOGGING_ENABLED_KEY, value) }
     App.get().getLibtailscaleApp().setClientLoggingEnabled(getIsClientLoggingEnabled())
   }
 
-  fun updateUserSelectedPackages(packageNames: List<String>) {
-    if (packageNames.any { it.isEmpty() }) {
-      TSLog.e(TAG, "updateUserSelectedPackage called with empty packageName(s)")
-      return
+  // RoutingProfiles calls this on a worker thread and checks persistence
+  // before requesting a single tunnel refresh.
+  @android.annotation.SuppressLint("UseKtx") // Need the Boolean commit result for rollback.
+  internal fun saveProfilePackages(names: Set<String>, include: Boolean): Boolean =
+      getUnencryptedPrefs()
+          .edit()
+          .putBoolean(ALLOW_SELECTED_APPS_KEY, include)
+          .putStringSet(SELECTED_APPS_KEY, names.toSet())
+          .commit()
+
+  fun updateUserSelectedPackages(packageNames: Set<String>, allowSelected: Boolean) {
+    if (packageNames.any { it.isBlank() } || (allowSelected && packageNames.isEmpty())) return
+    if (allowSelectedPackages() == allowSelected && selectedPackageNames().toSet() == packageNames)
+        return
+    getUnencryptedPrefs().edit {
+      putBoolean(ALLOW_SELECTED_APPS_KEY, allowSelected)
+      putStringSet(SELECTED_APPS_KEY, packageNames.toSet())
     }
-
-    getUnencryptedPrefs().edit().putStringSet(SELECTED_APPS_KEY, packageNames.toSet()).apply()
-
-    this.restartVPN()
-  }
-
-  fun switchUserSelectedPackages() {
-    getUnencryptedPrefs()
-        .edit()
-        .putBoolean(ALLOW_SELECTED_APPS_KEY, !allowSelectedPackages())
-        .apply()
-    getUnencryptedPrefs().edit().putStringSet(SELECTED_APPS_KEY, setOf()).apply()
-
-    this.restartVPN()
+    if (shouldRestartForAppRules(Notifier.state.value, appViewModel.vpnActive.value)) restartVPN()
   }
 
   fun selectedPackageNames(): List<String> {

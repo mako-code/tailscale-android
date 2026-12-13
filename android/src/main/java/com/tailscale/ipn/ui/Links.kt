@@ -4,6 +4,7 @@
 package com.tailscale.ipn.ui
 
 object Links {
+  const val WAYMESH_PROJECT = "https://github.com/mako-code/tailscale-android"
   const val DEFAULT_CONTROL_URL = "https://controlplane.tailscale.com"
   const val SERVER_URL = "https://login.tailscale.com"
   const val ADMIN_URL = SERVER_URL + "/admin"

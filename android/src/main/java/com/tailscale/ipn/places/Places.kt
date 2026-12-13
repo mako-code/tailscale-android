@@ -1,0 +1,329 @@
+// Copyright (c) Waymesh contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+package com.tailscale.ipn.places
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Location
+import android.net.VpnService
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.edit
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.location.Geofence
+import com.google.android.gms.location.GeofencingEvent
+import com.google.android.gms.location.GeofencingRequest
+import com.google.android.gms.location.LocationServices
+import com.tailscale.ipn.IPNService
+import com.tailscale.ipn.UninitializedApp
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+internal enum class PlaceAction {
+  KEEP,
+  CONNECT,
+  DISCONNECT,
+}
+
+internal const val MAX_PLACES = 8
+
+@Serializable
+internal data class Place(
+    val id: String,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val radius: Int,
+    val arrival: PlaceAction,
+    val departure: PlaceAction,
+    val enabled: Boolean = true,
+    val inside: Boolean? = null,
+) {
+  fun actionFor(entered: Boolean): PlaceAction =
+      when {
+        !enabled || inside == entered -> PlaceAction.KEEP
+        entered -> arrival
+        else -> departure
+      }
+
+  fun overlaps(other: Place): Boolean {
+    val distance = FloatArray(1)
+    Location.distanceBetween(lat, lon, other.lat, other.lon, distance)
+    return distance[0] <= radius + other.radius
+  }
+}
+
+// A Google Play services callback may arrive after the editor has been recreated,
+// another save has completed, or the paused place was forgotten. Validate against
+// the current list on the main thread immediately before committing.
+internal fun List<Place>.canEnable(place: Place, replaceId: String? = null): Boolean {
+  if (replaceId == null && size >= MAX_PLACES) return false
+  if (replaceId != null && none { it.id == replaceId && !it.enabled }) return false
+  return none {
+    it.id == place.id ||
+        (it.id != replaceId && (it.name.equals(place.name, true) || it.overlaps(place)))
+  }
+}
+
+internal data class Crossing(val rules: List<Place>, val action: PlaceAction)
+
+// Play services can batch several transitions. Apply every changed boundary once,
+// but issue at most one VPN command. Prefer keeping traffic protected on conflict.
+internal fun List<Place>.crossing(ids: Set<String>, entered: Boolean): Crossing? {
+  var changed = false
+  var action = PlaceAction.KEEP
+  val updated = map { rule ->
+    if (!rule.enabled || rule.id !in ids || rule.inside == entered) return@map rule
+    changed = true
+    val next = rule.actionFor(entered)
+    if (action == PlaceAction.KEEP || next == PlaceAction.CONNECT) action = next
+    rule.copy(inside = entered)
+  }
+  return if (changed) Crossing(updated, action) else null
+}
+
+internal fun Context.hasPreciseLocation() =
+    checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+
+internal fun Context.hasPlacePermissions() =
+    hasPreciseLocation() &&
+        (Build.VERSION.SDK_INT < 29 ||
+            checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED)
+
+// Only the centre, rule and most recent side of the boundary are retained.
+// No samples, location history, analytics or periodic background jobs.
+internal class Places(private val context: Context) {
+  val prefs = context.getSharedPreferences("waymesh-places", Context.MODE_PRIVATE)
+  val available
+    get() =
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) ==
+            ConnectionResult.SUCCESS
+
+  val places: List<Place>
+    get() = runCatching {
+      Json.decodeFromString<List<Place>>(prefs.getString("rules", null) ?: "[]")
+    }
+        .getOrDefault(emptyList())
+
+  var registrationError: Int? = null
+
+  val failed
+    get() = prefs.getBoolean("failed", false)
+
+  fun markFailure() {
+    if (!failed && places.any { it.enabled }) prefs.edit { putBoolean("failed", true) }
+  }
+
+  private fun save(items: List<Place>) {
+    prefs.edit { putString("rules", Json.encodeToString(items)) }
+  }
+
+  fun disable(id: String, delete: Boolean) {
+    // Invalidate queued events before calling the external service.
+    save(
+        places.mapNotNull {
+          if (it.id != id) it else if (delete) null else it.copy(enabled = false, inside = null)
+        }
+    )
+    unregister(listOf(id))
+    if (places.none { it.enabled }) prefs.edit { remove("failed") }
+  }
+
+  private fun unregister(ids: List<String>) {
+    if (ids.isNotEmpty() && available)
+        try {
+          LocationServices.getGeofencingClient(context).removeGeofences(ids)
+        } catch (_: SecurityException) {
+          /* Local removal already invalidated this ID. */
+        }
+  }
+
+  // A fresh ID for a resumed rule rejects any late broadcasts from before the pause.
+  fun enable(place: Place, replaceId: String? = null, done: (Boolean) -> Unit) {
+    registrationError = null
+    if (!places.canEnable(place, replaceId)) {
+      done(false)
+      return
+    }
+    register(listOf(place)) { ok ->
+      if (ok) {
+        val current = places
+        if (context.hasPlacePermissions() && current.canEnable(place, replaceId)) {
+          save(
+              if (replaceId == null) current + place
+              else current.map { if (it.id == replaceId) place else it }
+          )
+        } else {
+          if (current.none { it.id == place.id && it.enabled }) unregister(listOf(place.id))
+          done(false)
+          return@register
+        }
+      }
+      done(ok)
+    }
+  }
+
+  fun restore(done: (Boolean) -> Unit) {
+    val active = places.filter { it.enabled }
+    if (active.isEmpty()) {
+      prefs.edit { remove("failed") }
+      done(true)
+      return
+    }
+    register(active) { ok ->
+      // Registration and pause/forget can finish in either order. Never leave
+      // a stale fence monitored or report failure for an already removed rule.
+      val current = places.filter { it.enabled }.map { it.id }.toSet()
+      val ids = active.map { it.id }
+      if (ok) unregister(ids.filterNot { it in current })
+      if (ids.none { it in current }) {
+        done(true)
+        return@register
+      }
+      val restored = ok && context.hasPlacePermissions()
+      prefs.edit { putBoolean("failed", !restored) }
+      done(restored)
+    }
+  }
+
+  @SuppressLint(
+      "MissingPermission"
+  ) // Foreground + background grants checked immediately before registration.
+  private fun register(rules: List<Place>, done: (Boolean) -> Unit) {
+    registrationError = null
+    if (!context.hasPlacePermissions() || !available) {
+      done(false)
+      return
+    }
+    val event = Intent(context, PlaceReceiver::class.java).setAction(EVENT)
+    val flags =
+        PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+    val intent = PendingIntent.getBroadcast(context, 0, event, flags)
+    val request =
+        GeofencingRequest.Builder()
+            .setInitialTrigger(0) // Saving a rule must not change the current connection.
+            .addGeofences(
+                rules.map { place ->
+                  Geofence.Builder()
+                      .setRequestId(place.id)
+                      .setCircularRegion(place.lat, place.lon, place.radius.toFloat())
+                      .setTransitionTypes(
+                          Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT
+                      )
+                      .setNotificationResponsiveness(120_000)
+                      .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                      .build()
+                }
+            )
+            .build()
+    // Both the editor and a goAsync boot receiver use this request. A stalled
+    // Play services task must release the UI and the pending broadcast. Task
+    // callbacks and the timeout are serialized on the main looper.
+    val main = Handler(Looper.getMainLooper())
+    var expired = false
+    val timeout = Runnable {
+      expired = true
+      done(false)
+    }
+    main.postDelayed(timeout, 8_000L)
+    try {
+      LocationServices.getGeofencingClient(context)
+          .addGeofences(request, intent)
+          .addOnCompleteListener {
+            main.removeCallbacks(timeout)
+            if (expired) {
+              if (it.isSuccessful) {
+                val current =
+                    places.filter { place -> place.enabled }.map { place -> place.id }.toSet()
+                unregister(rules.map { place -> place.id }.filterNot { id -> id in current })
+              }
+              return@addOnCompleteListener
+            }
+            registrationError =
+                (it.exception as? com.google.android.gms.common.api.ApiException)?.statusCode
+            if (!it.isSuccessful)
+                android.util.Log.w(
+                    "Places",
+                    "Geofence registration failed (status $registrationError)",
+                )
+            done(it.isSuccessful)
+          }
+    } catch (_: SecurityException) {
+      main.removeCallbacks(timeout)
+      done(false)
+    }
+  }
+
+  fun crossing(ids: Set<String>, entered: Boolean) {
+    val (updated, action) = places.crossing(ids, entered) ?: return
+    save(updated)
+    if (action == PlaceAction.KEEP) return
+    val app = UninitializedApp.get()
+    // A disconnected app may be cold. Merely checking this state must not
+    // start the Go engine, register network monitors or start a service.
+    val shouldConnect = action == PlaceAction.CONNECT
+    if (app.hasActiveVpn() == shouldConnect) return
+    if (!app.isAbleToStartVPN() || VpnService.prepare(context) != null) return
+    if (com.tailscale.ipn.Everyday.paused() || (shouldConnect && com.tailscale.ipn.Everyday.held()))
+        return
+    com.tailscale.ipn.Everyday.log(
+        if (shouldConnect) com.tailscale.ipn.Event.PLACE_CONNECT
+        else com.tailscale.ipn.Event.PLACE_STOP
+    )
+    if (shouldConnect) app.startAutomaticVPN()
+    else if (Build.VERSION.SDK_INT >= 29) {
+      try {
+        context.startService(
+            Intent(context, IPNService::class.java).setAction(IPNService.ACTION_STOP_AT_PLACE)
+        )
+      } catch (_: IllegalStateException) {
+        markFailure()
+      } catch (_: SecurityException) {
+        markFailure()
+      }
+    }
+  }
+
+  companion object {
+    const val EVENT = "app.waymesh.android.PLACE_EVENT"
+  }
+}
+
+class PlaceReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    val store = Places(context.applicationContext)
+    when (intent.action) {
+      Intent.ACTION_BOOT_COMPLETED,
+      Intent.ACTION_MY_PACKAGE_REPLACED -> {
+        if (store.places.none { it.enabled }) return
+        val pending = goAsync()
+        store.restore { pending.finish() }
+      }
+      Places.EVENT -> {
+        val event = GeofencingEvent.fromIntent(intent) ?: return
+        if (event.hasError() || !context.hasPlacePermissions()) {
+          store.markFailure()
+          return
+        }
+        val entered =
+            when (event.geofenceTransition) {
+              Geofence.GEOFENCE_TRANSITION_ENTER -> true
+              Geofence.GEOFENCE_TRANSITION_EXIT -> false
+              else -> return
+            }
+        store.crossing(event.triggeringGeofences.orEmpty().map { it.requestId }.toSet(), entered)
+      }
+    }
+  }
+}

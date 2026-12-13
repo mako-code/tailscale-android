@@ -3,26 +3,28 @@
 
 package com.tailscale.ipn.ui.view
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -33,7 +35,6 @@ import com.tailscale.ipn.BuildConfig
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.Links
 import com.tailscale.ipn.ui.components.Header
-import com.tailscale.ipn.ui.theme.logoBackground
 import com.tailscale.ipn.ui.util.AndroidTVUtil
 import com.tailscale.ipn.ui.util.AppVersion
 
@@ -60,16 +61,7 @@ fun AboutView(backToSettings: () -> Unit) {
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState()),
     ) {
-      TailscaleLogoView(
-          usesOnBackgroundColors = true,
-          modifier =
-              Modifier.width(100.dp)
-                  .height(100.dp)
-                  .clip(RoundedCornerShape(50))
-                  .background(MaterialTheme.colorScheme.logoBackground)
-                  .padding(25.dp),
-      )
-
+      com.tailscale.ipn.ui.components.NetworkHero(R.drawable.waymesh_mark)
       Column(
           verticalArrangement =
               Arrangement.spacedBy(space = 2.dp, alignment = Alignment.CenterVertically),
@@ -77,38 +69,71 @@ fun AboutView(backToSettings: () -> Unit) {
       ) {
         Text(
             stringResource(R.string.about_view_title),
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             fontSize = MaterialTheme.typography.titleLarge.fontSize,
         )
         Text(
             modifier =
                 Modifier.clickable {
-                  // When users tap on the version number, the extended version string
-                  // (including commit hashes) is copied to the clipboard.
-                  // This may be useful for debugging purposes...
-                  localClipboardManager.setText(AnnotatedString(BuildConfig.VERSION_NAME))
+                  localClipboardManager.setText(
+                      AnnotatedString(
+                          "Waymesh ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Tailscale ${BuildConfig.ENGINE_VERSION}"
+                      )
+                  )
                 },
-            // ... but we always display the short version in the UI to avoid user
-            // confusion.
             text = "${stringResource(R.string.version)} ${AppVersion.Short()}",
             fontWeight = MaterialTheme.typography.bodyMedium.fontWeight,
             fontSize = MaterialTheme.typography.bodyMedium.fontSize,
         )
+        Text(
+            stringResource(R.string.wm_engine_version, BuildConfig.ENGINE_VERSION),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
 
-      Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        OpenURLButton(stringResource(R.string.acknowledgements), Links.LICENSES_URL)
-        OpenURLButton(stringResource(R.string.privacy_policy), Links.PRIVACY_POLICY_URL)
+      Panel(Modifier.padding(horizontal = 20.dp)) {
+        OpenURLButton(
+            stringResource(R.string.wm_source),
+            Links.WAYMESH_PROJECT,
+        )
+        LocalNotice(R.string.privacy_policy, R.raw.waymesh_privacy)
+        LocalNotice(R.string.acknowledgements, R.raw.waymesh_license)
+        OpenURLButton(stringResource(R.string.wm_engine_notices), Links.LICENSES_URL)
+        OpenURLButton(stringResource(R.string.wm_service_privacy), Links.PRIVACY_POLICY_URL)
         OpenURLButton(stringResource(R.string.terms_of_service), Links.TERMS_URL)
       }
 
       Text(
           stringResource(R.string.about_view_footnotes),
+          modifier = Modifier.padding(horizontal = 24.dp),
           fontWeight = FontWeight.Normal,
           fontSize = MaterialTheme.typography.labelMedium.fontSize,
           textAlign = TextAlign.Center,
       )
     }
+  }
+}
+
+@Composable
+private fun LocalNotice(label: Int, document: Int) {
+  val title = stringResource(label)
+  var visible by remember { mutableStateOf(false) }
+  TextButton(onClick = { visible = true }) { Text(title) }
+  if (visible) {
+    val resources = LocalResources.current
+    val body =
+        remember(document, resources) {
+          resources.openRawResource(document).bufferedReader().use { it.readText() }
+        }
+    AlertDialog(
+        onDismissRequest = { visible = false },
+        title = { Text(title) },
+        text = { Text(body, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = {
+          TextButton(onClick = { visible = false }) { Text(stringResource(android.R.string.ok)) }
+        },
+    )
   }
 }
 

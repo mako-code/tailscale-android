@@ -13,6 +13,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object ExitNodesRoute
 
+@Serializable data object ControlsRoute
+
 @Serializable data object HealthRoute
 
 @Serializable data object MullvadRoute
@@ -54,3 +56,9 @@ import kotlinx.serialization.Serializable
 @Serializable data object LoginWithAuthKeyRoute
 
 @Serializable data object LoginWithCustomControlRoute
+
+@Serializable data object PlacesRoute
+
+@Serializable data object AppearanceRoute
+
+@Serializable data object TransferRoute

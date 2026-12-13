@@ -4,12 +4,11 @@ package com.tailscale.ipn
 
 import android.content.Context
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import com.tailscale.ipn.mdm.MDMSettings
-import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.util.TimeUtil
 import java.time.Duration
 import java.time.Instant
@@ -23,13 +22,7 @@ object KeyExpiryNotificationScheduler {
 
   const val INPUT_EXPECTED_EXPIRY = "expected-expiry"
 
-  fun schedule(context: Context, node: Tailcfg.Node) {
-    if (node.keyDoesNotExpire) {
-      cancel(context)
-      return
-    }
-
-    val expiryString = node.KeyExpiry ?: ""
+  fun schedule(context: Context, expiryString: String, notice: String?) {
     val expiry = runCatching { Instant.parse(expiryString) }.getOrNull()
 
     if (expiry == null) {
@@ -40,7 +33,7 @@ object KeyExpiryNotificationScheduler {
     NotificationManagerCompat.from(context).cancel(App.KEY_EXPIRY_NOTIFICATION_ID)
 
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    prefs.edit().putString(PREF_CURRENT_EXPIRY, expiryString).apply()
+    prefs.edit { putString(PREF_CURRENT_EXPIRY, expiryString) }
 
     val workManager = WorkManager.getInstance(context)
 
@@ -49,8 +42,7 @@ object KeyExpiryNotificationScheduler {
       return
     }
 
-    val expiryNotificationWindowMDM = MDMSettings.keyExpirationNotice.flow.value.value
-    val window = expiryNotificationWindowMDM?.let { TimeUtil.duration(it) } ?: Duration.ofHours(24)
+    val window = notice?.let { TimeUtil.duration(it) } ?: Duration.ofHours(24)
 
     val warningAt = expiry.minus(window)
     val delayMillis = Duration.between(Instant.now(), warningAt).toMillis().coerceAtLeast(0)
@@ -71,11 +63,9 @@ object KeyExpiryNotificationScheduler {
   }
 
   fun cancel(context: Context) {
-    context
-        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .remove(PREF_CURRENT_EXPIRY)
-        .apply()
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    if (!prefs.contains(PREF_CURRENT_EXPIRY)) return
+    prefs.edit { remove(PREF_CURRENT_EXPIRY) }
 
     WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
 

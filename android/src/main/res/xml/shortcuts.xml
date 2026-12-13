@@ -9,9 +9,9 @@
         android:shortcutShortLabel="@string/shortcut_connect_short"
         android:shortcutLongLabel="@string/shortcut_connect_long">
         <intent
-            android:action="com.tailscale.ipn.CONNECT_VPN"
-            android:targetPackage="com.tailscale.ipn"
-            android:targetClass="com.tailscale.ipn.AutomationActivity" />
+            android:action="app.waymesh.android.CONNECT_VPN"
+            android:targetPackage="app.waymesh.android"
+            android:targetClass="com.tailscale.ipn.LocalAutomationActivity" />
     </shortcut>
 
     <shortcut
@@ -21,8 +21,8 @@
         android:shortcutShortLabel="@string/shortcut_disconnect_short"
         android:shortcutLongLabel="@string/shortcut_disconnect_long">
         <intent
-            android:action="com.tailscale.ipn.DISCONNECT_VPN"
-            android:targetPackage="com.tailscale.ipn"
-            android:targetClass="com.tailscale.ipn.AutomationActivity" />
+            android:action="app.waymesh.android.DISCONNECT_VPN"
+            android:targetPackage="app.waymesh.android"
+            android:targetClass="com.tailscale.ipn.LocalAutomationActivity" />
     </shortcut>
 </shortcuts>

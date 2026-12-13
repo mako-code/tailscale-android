@@ -26,6 +26,12 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
+      - name: Install the pinned Android SDK and NDK
+        run: |
+          property() { sed -n "s/^$1=//p" android/gradle.properties; }
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$(property androidCompileSdkPackage)" \
+            "ndk;$(property androidNdkVersion)" "build-tools;$(property androidBuildToolsVersion)"
+
       # Clean should essentially be a no-op, but make sure that it works.
       - name: Clean
         run: make clean
@@ -42,8 +48,8 @@ jobs:
       - name: Run tests
         run: make test
 
-      - name: Run release lint
-        run: make release-lint
+      - name: Verify the universal Waymesh release and full lint
+        run: make waymesh-release
 
   notify:
     needs: build

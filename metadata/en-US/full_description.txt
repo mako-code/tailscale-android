@@ -1,3 +1,12 @@
-Tailscale is a mesh VPN alternative that makes it easy to connect your devices, wherever they are. No more fighting configuration or firewall ports. Built on WireGuard®, Tailscale enables an incremental shift to zero-trust networking by implementing “always-on” remote access. This guarantees a consistent, portable, and secure experience independent of physical location.
+Waymesh is an independent Android client for Tailscale networks. Connect your phone to your existing network and find the device you need.
 
-WireGuard is a registered trademark of Jason A. Donenfeld.
+• See connected devices on a dotted globe. Pins and search put frequently used devices within reach.
+• Copy an address, send a file with Taildrop or ping a peer to see latency and whether the connection is direct or relayed.
+• Choose an exit node, adjust DNS and decide which apps use the VPN.
+• Choose light, dark or system mode and six color palettes. Try Solstice for optional snowfall or match your device colors on Android 12 and newer. Animations settle on their own and can be turned off.
+
+Waymesh uses Android’s VPN service to connect to your network. Connecting can replace another active VPN.
+
+Places is experimental and optional. It requires Google Play services and precise location access in the background. Rules can request a connection or disconnection on crossing a saved boundary. Android can delay or miss events. Do not depend on these rules to protect traffic.
+
+Waymesh is a community project based on Tailscale’s Android client. It is not published or supported by Tailscale Inc.

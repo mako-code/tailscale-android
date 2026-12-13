@@ -411,7 +411,7 @@ func TestParseUIDump(t *testing.T) {
 }
 
 func TestUIRow(t *testing.T) {
-	const dump = `<hierarchy rotation="0"><node clickable="true" package="com.tailscale.ipn" bounds="[0,0][1080,2400]"><node clickable="true" bounds="[42,300][1038,470]"><node text="EXIT NODE" bounds="[84,320][300,350]" /><node text="%s" bounds="[84,360][400,410]" /></node><node clickable="true" bounds="[0,600][1080,700]"><node text="tsnetpeer" bounds="[84,620][400,680]" /></node></node></hierarchy>`
+	const dump = `<hierarchy rotation="0"><node clickable="true" package="app.waymesh.android" bounds="[0,0][1080,2400]"><node clickable="true" bounds="[42,300][1038,470]"><node text="EXIT NODE" bounds="[84,320][300,350]" /><node text="%s" bounds="[84,360][400,410]" /></node><node clickable="true" bounds="[0,600][1080,700]"><node text="tsnetpeer" bounds="[84,620][400,680]" /></node></node></hierarchy>`
 	for _, headline := range []string{"None", "tsnetpeer"} {
 		s, err := parseUIDump(fmt.Sprintf(dump, headline))
 		if err != nil {

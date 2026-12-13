@@ -3,8 +3,10 @@
 
 package com.tailscale.ipn.ui.util
 
+import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.tailscale.ipn.R
 
@@ -12,11 +14,16 @@ import com.tailscale.ipn.R
 class ComposableStringFormatter(
     @param:StringRes val stringRes: Int = R.string.template,
     private vararg val params: Any,
+    val quantity: Quantity? = null,
 ) {
+  data class Quantity(@param:PluralsRes val resource: Int, val count: Int)
 
   // Convenience constructor for passing a non-formatted string directly
   constructor(string: String) : this(stringRes = R.string.template, string)
 
   // Returns the fully formatted string
-  @Composable fun getString(): String = stringResource(id = stringRes, *params)
+  @Composable
+  fun getString(): String =
+      if (quantity == null) stringResource(id = stringRes, *params)
+      else pluralStringResource(quantity.resource, quantity.count, quantity.count)
 }

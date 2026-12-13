@@ -51,7 +51,7 @@ object Lists {
       style: TextStyle = MaterialTheme.typography.titleMedium,
       fontWeight: FontWeight? = null,
       focusable: Boolean = false,
-      backgroundColor: Color = MaterialTheme.colorScheme.surface,
+      backgroundColor: Color = Color.Transparent,
       fontColor: Color? = null,
       leadingIcon: (@Composable () -> Unit)? = null,
   ) {
@@ -79,11 +79,7 @@ object Lists {
 
   @Composable
   fun MutedHeader(text: String) {
-    Box(
-        modifier =
-            Modifier.fillMaxWidth()
-                .background(color = MaterialTheme.colorScheme.surface, shape = RectangleShape)
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
       Text(
           modifier = Modifier.padding(start = 16.dp, top = 16.dp),
           text = text,

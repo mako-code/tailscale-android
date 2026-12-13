@@ -64,6 +64,7 @@ object MDMSettings {
 
   // We default this to true, so that stricter behavior is used during initialization,
   // prior to receiving MDM restrictions.
+  @Volatile
   var isMDMConfigured = true
     private set
 
@@ -189,13 +190,23 @@ object MDMSettings {
   fun resolveRestrictions(context: Context, restrictionsManager: RestrictionsManager?): Bundle? =
       DebugPolicies.overrideBundle(context) ?: restrictionsManager?.applicationRestrictions
 
-  fun loadFrom(preferences: Lazy<SharedPreferences>, restrictions: Bundle?) {
-    allSettings.forEach { it.setFrom(restrictions, preferences) }
-    isMDMConfigured = restrictions != null && !restrictions.isEmpty
+  @Synchronized
+  fun loadFrom(preferences: Lazy<SharedPreferences>, restrictions: Bundle?): Boolean {
+    val configured = restrictions != null && !restrictions.isEmpty
+    var changed = isMDMConfigured != configured
+    for (setting in allSettings) {
+      if (setting.setFrom(restrictions, preferences)) changed = true
+    }
+    isMDMConfigured = configured
+    return changed
   }
 
+  // Read and publish in order when resume races a restrictions broadcast.
   fun update(app: App, restrictionsManager: RestrictionsManager?) {
-    loadFrom(lazy { app.getEncryptedPrefs() }, resolveRestrictions(app, restrictionsManager))
-    app.notifyPolicyChanged()
+    val changed =
+        synchronized(this) {
+          loadFrom(lazy { app.getEncryptedPrefs() }, resolveRestrictions(app, restrictionsManager))
+        }
+    if (changed) app.notifyPolicyChanged()
   }
 }

@@ -101,6 +101,26 @@ class PeerCategorizerTest {
 
   private fun stableIds(peerSet: PeerSet) = peerSet.nodes.map { it.StableID }
 
+  @Test
+  fun overlappingSnapshotsDoNotDuplicateRowKeys() {
+    regenerate(
+        netmap.copy(
+            Peers = listOf(self, alpha, alpha.copy(ID = 80), alpha.copy(StableID = "other"), delta)
+        )
+    )
+    assertEquals(listOf("self", "a1", "d1"), stableIds(section(ME_ID)))
+  }
+
+  @Test
+  fun fullDnsSearchIsInvalidatedWhenAccountDisappears() {
+    regenerate()
+    val query = "ALPHA.EXAMPLE.TS.NET"
+    assertEquals(listOf("a1"), stableIds(categorizer.groupedAndFilteredPeers(query).single()))
+    categorizer.clear()
+    assertTrue(categorizer.groupedAndFilteredPeers(query).isEmpty())
+    assertTrue(categorizer.peerSets.isEmpty())
+  }
+
   // ---------------------------------------------------------------- grouping
 
   @Test

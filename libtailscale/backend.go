@@ -228,26 +228,45 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 		}
 		return true
 	})
+	// Only this event loop owns the Android tunnel. Reconcile all inputs
+	// through one gate, including DNS-only changes during device approval.
+	var refreshPending bool
+	reconcile := func() error {
+		configured := cfg.rcfg != nil && len(cfg.rcfg.LocalAddrs) != 0
+		switch nextTunnelAction(state, vpnService.service != nil, b.lastCfg != nil, configured) {
+		case releaseTunnel:
+			refreshPending = false
+			b.CloseTUNs()
+		case installTunnel:
+			if refreshPending || b.isConfigNonNilAndDifferent(cfg.rcfg, cfg.dcfg) {
+				refreshPending = false
+				return b.updateTUN(cfg.rcfg, cfg.dcfg)
+			}
+		}
+		return nil
+	}
 	for {
 		select {
 		case s := <-stateCh:
 			state = s
-			if state >= ipn.Starting && vpnService.service != nil && b.isConfigNonNilAndDifferent(cfg.rcfg, cfg.dcfg) {
-				// On state change, check if there are router or config changes requiring an update to VPNBuilder
-				if err := b.updateTUN(cfg.rcfg, cfg.dcfg); err != nil {
-					if errors.Is(err, errMultipleUsers) {
-						// TODO: surface error to user
-					}
-					a.closeVpnService(err, b)
-				}
+			if err := reconcile(); err != nil {
+				a.closeVpnService(err, b)
 			}
 		case c := <-configs:
 			cfg = c
-			if vpnService.service == nil || !b.isConfigNonNilAndDifferent(cfg.rcfg, cfg.dcfg) {
-				configErrs <- nil
+			configErrs <- reconcile()
+		case id := <-onRefreshVPN:
+			// A user may disconnect or change accounts while a rule edit is
+			// queued. Never attach that edit to a replacement service.
+			if vpnService.service == nil || !canRefreshTunnel(id, vpnService.service.ID(), b.lastCfg != nil) {
 				break
 			}
-			configErrs <- b.updateTUN(cfg.rcfg, cfg.dcfg)
+			// Builder.establish swaps descriptors. Keep the existing tunnel and
+			// control connection alive until its replacement is ready.
+			refreshPending = true
+			if err := reconcile(); err != nil {
+				a.closeVpnService(err, b)
+			}
 		case s := <-onVPNRequested:
 			if vpnService.service != nil && vpnService.service.ID() == s.ID() {
 				// Still the same VPN instance, do nothing
@@ -284,15 +303,15 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 			// See https://github.com/tailscale/corp/issues/13814
 			b.backend.DebugRebind()
 
+			refreshPending = b.lastCfg != nil
 			vpnService.service = s
 
-			if state >= ipn.Starting && b.isConfigNonNilAndDifferent(cfg.rcfg, cfg.dcfg) {
-				if err := b.updateTUN(cfg.rcfg, cfg.dcfg); err != nil {
-					a.closeVpnService(err, b)
-				}
+			if err := reconcile(); err != nil {
+				a.closeVpnService(err, b)
 			}
 		case s := <-onDisconnect:
 			if vpnService.service != nil && vpnService.service.ID() == s.ID() {
+				refreshPending = false
 				b.CloseTUNs()
 				netns.SetAndroidProtectFunc(nil)
 				netns.SetAndroidBindToNetworkFunc(nil)
@@ -464,17 +483,12 @@ func (b *backend) isConfigNonNilAndDifferent(rcfg *router.Config, dcfg *dns.OSCo
 
 func (a *App) closeVpnService(err error, b *backend) {
 	log.Printf("VPN update failed: %v", err)
-
-	mp := new(ipn.MaskedPrefs)
-	mp.WantRunning = false
-	mp.WantRunningSet = true
-
-	if _, localApiErr := a.EditPrefs(*mp); localApiErr != nil {
-		log.Printf("localapi edit prefs error %v", localApiErr)
-	}
-
 	b.CloseTUNs()
-
+	netns.SetAndroidProtectFunc(nil)
+	netns.SetAndroidBindToNetworkFunc(nil)
+	// The Android service queues the preference edit with other start/stop
+	// requests. Editing it synchronously here can deadlock on a router callback
+	// that needs this event loop to receive its configuration first.
 	vpnService.service.DisconnectVPN()
 	vpnService.service = nil
 }

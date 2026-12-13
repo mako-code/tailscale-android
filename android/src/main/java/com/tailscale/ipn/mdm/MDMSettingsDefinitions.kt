@@ -5,7 +5,6 @@ package com.tailscale.ipn.mdm
 
 import android.content.SharedPreferences
 import android.os.Bundle
-import com.tailscale.ipn.ui.util.set
 import kotlinx.coroutines.flow.MutableStateFlow
 
 data class SettingState<T>(val value: T, val isSet: Boolean)
@@ -14,9 +13,12 @@ abstract class MDMSetting<T>(defaultValue: T, val key: String, val localizedTitl
   val defaultValue = defaultValue
   val flow = MutableStateFlow(SettingState(defaultValue, false))
 
-  fun setFrom(bundle: Bundle?, prefs: Lazy<SharedPreferences>) {
-    val v: T? = getFrom(bundle, prefs)
-    flow.set(SettingState(v ?: defaultValue, v != null))
+  fun setFrom(bundle: Bundle?, prefs: Lazy<SharedPreferences>): Boolean {
+    val value = getFrom(bundle, prefs)
+    val next = SettingState(value ?: defaultValue, value != null)
+    if (flow.value == next) return false
+    flow.value = next
+    return true
   }
 
   fun getFrom(bundle: Bundle?, prefs: Lazy<SharedPreferences>): T? {

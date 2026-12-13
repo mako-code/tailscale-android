@@ -37,18 +37,6 @@ class Netmap {
       return Peers?.find { it.StableID == id }
     }
 
-    override fun equals(other: Any?): Boolean {
-      if (this === other) return true
-      if (other !is NetworkMap) return false
-
-      return SelfNode == other.SelfNode &&
-          Peers == other.Peers &&
-          User() == other.User() &&
-          Domain == other.Domain &&
-          UserProfiles == other.UserProfiles &&
-          TKAEnabled == other.TKAEnabled
-    }
-
     fun hasCap(capability: String): Boolean {
       return AllCaps.contains(capability)
     }

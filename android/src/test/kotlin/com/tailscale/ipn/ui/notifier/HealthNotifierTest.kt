@@ -4,7 +4,6 @@
 package com.tailscale.ipn.ui.notifier
 
 import androidx.core.app.NotificationManagerCompat
-import com.tailscale.ipn.UninitializedApp
 import com.tailscale.ipn.ui.model.Health
 import com.tailscale.ipn.ui.model.Health.UnhealthyState
 import com.tailscale.ipn.ui.model.Ipn
@@ -64,8 +63,6 @@ class HealthNotifierTest {
     doNothing().`when`(logMock).sendLog(anyString(), anyString())
     originalWrapper = TSLog.libtailscaleWrapper
     TSLog.libtailscaleWrapper = logMock
-
-    UninitializedApp.notificationManager = mock(NotificationManagerCompat::class.java)
   }
 
   @After
@@ -82,7 +79,13 @@ class HealthNotifierTest {
       Triple<MutableStateFlow<Health.State?>, MutableStateFlow<Ipn.State>, HealthNotifier> {
     val healthFlow = MutableStateFlow<Health.State?>(null)
     val ipnFlow = MutableStateFlow(Ipn.State.Running)
-    val notifier = HealthNotifier(healthFlow, ipnFlow, backgroundScope)
+    val notifier =
+        HealthNotifier(
+            healthFlow,
+            ipnFlow,
+            backgroundScope,
+            mock(NotificationManagerCompat::class.java),
+        )
     runCurrent()
     healthFlow.value = emptyHealth()
     settle()
@@ -103,6 +106,33 @@ class HealthNotifierTest {
   }
 
   @Test
+  fun absentWarningMapClearsPreviousWarnings() = runTest {
+    val (health, _, notifier) = createRunningNotifier()
+    health.value = healthState(derpWarning())
+    settle()
+    assertEquals(1, notifier.currentWarnings.value.size)
+    health.value = Health.State()
+    settle()
+    assertTrue(notifier.currentWarnings.value.isEmpty())
+    assertNull(notifier.currentIcon.value)
+  }
+
+  @Test
+  fun dependencyReplacesWarningAndClearRestoresIt() = runTest {
+    val (health, _, notifier) = createRunningNotifier()
+    val dependent = derpWarning()
+    val cause = dependent.copy(WarnableCode = "network-status", DependsOn = null)
+    health.value = healthState(dependent)
+    settle()
+    health.value = healthState(dependent, cause)
+    settle()
+    assertEquals(setOf(cause), notifier.currentWarnings.value)
+    health.value = healthState(dependent)
+    settle()
+    assertEquals(setOf(dependent), notifier.currentWarnings.value)
+  }
+
+  @Test
   fun warningsDroppedWhenStateLeavesRunning() = runTest {
     val (healthFlow, ipnFlow, notifier) = createRunningNotifier()
 
@@ -119,7 +149,13 @@ class HealthNotifierTest {
   fun noWarningsWhileStoppedEvenWithUnhealthyState() = runTest {
     val healthFlow = MutableStateFlow<Health.State?>(null)
     val ipnFlow = MutableStateFlow(Ipn.State.Stopped)
-    val notifier = HealthNotifier(healthFlow, ipnFlow, backgroundScope)
+    val notifier =
+        HealthNotifier(
+            healthFlow,
+            ipnFlow,
+            backgroundScope,
+            mock(NotificationManagerCompat::class.java),
+        )
     runCurrent()
 
     healthFlow.value = healthState(derpWarning())
@@ -144,7 +180,8 @@ class HealthNotifierTest {
     try {
       val healthFlow = MutableStateFlow<Health.State?>(healthState(derpWarning()))
       val ipnFlow = MutableStateFlow(Ipn.State.Stopped)
-      val notifier = HealthNotifier(healthFlow, ipnFlow, scope)
+      val notifier =
+          HealthNotifier(healthFlow, ipnFlow, scope, mock(NotificationManagerCompat::class.java))
       uncaught?.let { throw it }
       assertTrue(notifier.currentWarnings.value.isEmpty())
       assertNull(notifier.currentIcon.value)
@@ -258,7 +295,13 @@ class HealthNotifierTest {
   fun rapidStateTransitionsDoNotLeakStaleWarnings() = runTest {
     val healthFlow = MutableStateFlow<Health.State?>(null)
     val ipnFlow = MutableStateFlow(Ipn.State.Stopped)
-    val notifier = HealthNotifier(healthFlow, ipnFlow, backgroundScope)
+    val notifier =
+        HealthNotifier(
+            healthFlow,
+            ipnFlow,
+            backgroundScope,
+            mock(NotificationManagerCompat::class.java),
+        )
     runCurrent()
 
     healthFlow.value = healthState(derpWarning())

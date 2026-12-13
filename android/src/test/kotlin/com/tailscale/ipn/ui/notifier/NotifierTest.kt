@@ -4,8 +4,10 @@
 package com.tailscale.ipn.ui.notifier
 
 import com.tailscale.ipn.ui.model.Ipn.Notify
+import com.tailscale.ipn.ui.model.Ipn.PeerPatch
 import com.tailscale.ipn.ui.model.IpnState
 import com.tailscale.ipn.ui.model.Tailcfg
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -13,6 +15,141 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotifierTest {
+  @Test
+  fun repeatedPatchesMergeFieldsWithoutRetainingStaleKeysOrCapabilities() {
+    val old =
+        Tailcfg.Node(
+            ID = 1,
+            Key = "old",
+            KeyExpiry = "2026-03-01T10:00:00Z",
+            Capabilities = listOf("https://tailscale.com/cap/is-admin"),
+            Online = true,
+        )
+    val changes =
+        Json { ignoreUnknownKeys = true }
+            .decodeFromString<Notify>(
+                """{"PeerChangedPatch":[
+          {"NodeID":1,"Key":"first","Online":true,"KeyExpiry":"2027-01-02T03:04:05Z"},
+          {"NodeID":1,"Online":false,"CapMap":{"new-cap":null}},
+          {"NodeID":1,"Key":"last","DERPRegion":9}
+        ]}"""
+            )
+            .PeerChangedPatch!!
+    val updated = applyPeerPatches(listOf(old), changes)
+    val peer = updated.single()
+    assertEquals("last", peer.Key)
+    assertEquals("2027-01-02T03:04:05Z", peer.KeyExpiry)
+    assertEquals(false, peer.Online)
+    assertEquals(setOf("new-cap"), peer.CapMap?.keys)
+    assertFalse(peer.isAdmin)
+    assertTrue(old.isAdmin)
+    assertSame(updated, applyPeerPatches(updated, changes))
+    val cleared = applyPeerPatches(updated, listOf(PeerPatch(1, CapMap = emptyMap())))
+    assertTrue(cleared.single().CapMap!!.isEmpty())
+  }
+
+  @Test
+  fun repeatedPatchesThatCancelOutKeepTheOriginalList() {
+    val peers = listOf(Tailcfg.Node(ID = 1, Key = "old", Online = false))
+    assertSame(
+        peers,
+        applyPeerPatches(
+            peers,
+            listOf(
+                PeerPatch(1, Key = "new", Online = true),
+                PeerPatch(1, Key = "old", Online = false),
+                PeerPatch(1),
+            ),
+        ),
+    )
+    assertEquals("new", applyPeerPatches(peers, listOf(PeerPatch(1, Key = "new"))).single().Key)
+    assertEquals(
+        "0001-01-01T00:00:00Z",
+        applyPeerPatches(
+                peers,
+                listOf(PeerPatch(1, KeyExpiry = "0001-01-01T00:00:00Z")),
+            )
+            .single()
+            .KeyExpiry,
+    )
+  }
+
+  @Test
+  fun compactUpdatesPreserveIdentityAndDistinguishFalseFromMissing() {
+    val decoder = Json { ignoreUnknownKeys = true }
+    val notification =
+        decoder.decodeFromString<Notify>(
+            """{"PeerChangedPatch":[{"NodeID":2,"Online":false,"DERPRegion":4},{"NodeID":3,"LastSeen":"2026-03-01T10:00:00Z"}]}"""
+        )
+    assertTrue(notification.hasNetworkMapChanges())
+    val peers = (1L..4L).map { Tailcfg.Node(ID = it, StableID = "device-$it", Online = true) }
+    val updated = applyPeerPatches(peers, notification.PeerChangedPatch!!)
+    assertEquals(peers[1].copy(Online = false), updated[1])
+    assertEquals(peers[2].copy(LastSeen = "2026-03-01T10:00:00Z"), updated[2])
+    assertSame(peers.first(), updated.first())
+    assertSame(peers.last(), updated.last())
+    assertEquals(true, peers[1].Online)
+    assertSame(updated, applyPeerPatches(updated, notification.PeerChangedPatch!!))
+  }
+
+  @Test
+  fun derpOnlyAndUnknownPeerUpdatesDoNotRebuildTheList() {
+    val peers = listOf(Tailcfg.Node(ID = 1, StableID = "phone", Online = true))
+    assertSame(peers, applyPeerPatches(peers, listOf(PeerPatch(1))))
+    assertSame(peers, applyPeerPatches(peers, listOf(PeerPatch(2, false))))
+    assertSame(peers, applyPeerPatches(peers, listOf(PeerPatch(1, true))))
+    assertEquals(false, applyPeerPatches(peers, listOf(PeerPatch(1, false))).single().Online)
+  }
+
+  @Test
+  fun compactAndExpandedPeerUpdatesProduceTheSameAndroidNodes() {
+    val self = Tailcfg.Node(ID = 1, StableID = "self")
+    val old =
+        Tailcfg.Node(ID = 2, StableID = "phone", Online = true, Endpoints = listOf("127.0.0.1:123"))
+    val other = Tailcfg.Node(ID = 3, StableID = "pc")
+    val base = listOf(old, other)
+    val endpoint = listOf("[::1]:234")
+    val replacement = old.copy(Endpoints = endpoint)
+    val seen = "2026-03-01T10:00:00Z"
+    assertEquals(
+        mergeDeviceUpdates(self, base, listOf(replacement)),
+        applyPeerPatches(base, listOf(PeerPatch(2, Endpoints = endpoint))),
+    )
+    assertEquals(
+        mergeDeviceUpdates(self, base, listOf(replacement.copy(Online = false, LastSeen = seen))),
+        applyPeerPatches(
+            base,
+            listOf(PeerPatch(2, Online = false, LastSeen = seen, Endpoints = endpoint)),
+        ),
+    )
+  }
+
+  @Test
+  fun smallDeltaOnLargeTailnetPreservesOtherPeersAndOrder() {
+    val self = Tailcfg.Node(ID = 1L, StableID = "self")
+    val peers = (2L..10001L).map { Tailcfg.Node(ID = it, StableID = "device-$it") }
+    val last = peers.last().copy(Online = true)
+    val updated = mergeDeviceUpdates(self, peers, listOf(last))
+    assertEquals(10000, updated.size)
+    assertEquals(last, updated.last())
+    assertTrue((0 until updated.lastIndex).all { peers[it] === updated[it] })
+  }
+
+  @Test
+  fun newIdentityReplacesStalePeerWithoutDuplicatingThePhone() {
+    val self = Tailcfg.Node(ID = 1, StableID = "self")
+    val previous = Tailcfg.Node(ID = 2, StableID = "pc")
+    val other = Tailcfg.Node(ID = 3, StableID = "nas")
+    val update = previous.copy(ID = 4)
+    val latest = update.copy(Online = true)
+    val merged = mergeDeviceUpdates(self, listOf(previous, other), listOf(update, self, latest))
+    assertEquals(listOf(other, latest), merged)
+    assertEquals(
+        listOf(latest),
+        mergeDeviceUpdates(self, emptyList(), listOf(previous, update, latest)),
+    )
+  }
+
   @Test
   fun unrelatedNotificationsDoNotRequireNetmapUpdate() {
     assertFalse(Notify().hasNetworkMapChanges())

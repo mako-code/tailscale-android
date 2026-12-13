@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.tailscale.ipn.App
 import com.tailscale.ipn.InlineShareActionReceiver
+import com.tailscale.ipn.InlineShareActivity
 import com.tailscale.ipn.R
 import com.tailscale.ipn.util.InlineShare
 import com.tailscale.ipn.util.PendingInlineShare
@@ -42,24 +43,24 @@ object TaildropNotifier {
     when (pending.kind) {
       InlineShare.Kind.URL -> {
         title = context.getString(R.string.taildrop_link_received)
-        body = pending.content
+        body = pending.content.take(PREVIEW_CHARS)
         subtitle = context.getString(R.string.taildrop_tap_to_open)
       }
       InlineShare.Kind.TEXT -> {
         title = context.getString(R.string.taildrop_text_received)
-        body = pending.content.take(120).replace("\n", " ")
+        body = pending.content.take(PREVIEW_CHARS).replace("\n", " ")
         subtitle = context.getString(R.string.taildrop_tap_to_copy)
       }
     }
 
     val tapIntent =
-        Intent(context, InlineShareActionReceiver::class.java).apply {
-          action = InlineShareActionReceiver.ACTION_CONSUME
+        Intent(context, InlineShareActivity::class.java).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
           putExtra(InlineShareActionReceiver.EXTRA_ID, pending.id)
         }
 
     val pendingIntent =
-        PendingIntent.getBroadcast(
+        PendingIntent.getActivity(
             context,
             pending.id.hashCode(),
             tapIntent,
@@ -89,7 +90,7 @@ object TaildropNotifier {
             .setContentText(body)
             .setSubText(subtitle)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setAutoCancel(true)
+            .setAutoCancel(false)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
             .setDeleteIntent(dismissPendingIntent)

@@ -3,7 +3,6 @@
 package com.tailscale.ipn.ui.viewModel
 
 import android.content.Intent
-import android.net.Uri
 import android.net.VpnService
 import androidx.activity.result.ActivityResultLauncher
 import androidx.compose.runtime.getValue
@@ -19,6 +18,7 @@ import com.tailscale.ipn.R
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.ui.model.Favorites
 import com.tailscale.ipn.ui.model.Ipn.State
+import com.tailscale.ipn.ui.model.Netmap
 import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.util.PeerCategorizer
@@ -28,19 +28,53 @@ import com.tailscale.ipn.ui.util.set
 import com.tailscale.ipn.ui.util.withPinnedSection
 import com.tailscale.ipn.util.TSLog
 import java.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+// Prepare both filter modes once per peer update on Dispatchers.Default.
+// Keep the original groups for TV. Equality only needs the source snapshot.
+internal data class HomeDevices(
+    val selfId: String?,
+    val groups: List<PeerSet>,
+    // Pinned rows retain the original owner's searchable name.
+    val owners: Map<Long, String?> = groups.associate { it.id to it.title },
+) {
+  val all = buildList {
+    for (group in groups) for (node in group.nodes) {
+      if (node.StableID != selfId) add(node)
+    }
+  }
+  val online = all.filter { it.Online == true }
+  val pinned =
+      groups
+          .firstOrNull { it.isFavorite }
+          ?.nodes
+          ?.mapNotNullTo(mutableSetOf()) { it.StableID.takeUnless { id -> id == selfId } }
+          .orEmpty()
+}
+
+internal data class SmartMatches(val self: String, val query: String, val nodes: List<Tailcfg.Node>)
+
+private class DeviceIndex(val selfId: String, val categorizer: PeerCategorizer)
 
 class MainViewModelFactory(private val appViewModel: AppViewModel) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
@@ -52,12 +86,46 @@ class MainViewModelFactory(private val appViewModel: AppViewModel) : ViewModelPr
   }
 }
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
-  internal val browserLogin = BrowserLogin(viewModelScope)
+  internal val browserLogin =
+      BrowserLogin(
+          viewModelScope,
+          ::diagnoseLogin,
+          onAbandoned = { App.get().releaseLoginService() },
+      ) {
+        recoverBrowserNotification()
+      }
+
+  init {
+    viewModelScope.launch {
+      Notifier.state.collect {
+        if (it == State.Running || it == State.NeedsMachineAuth) browserLogin.finish()
+      }
+    }
+  }
+
+  fun refreshVpnConsent() {
+    appViewModel.setVpnPrepared(VpnService.prepare(App.get()) == null)
+  }
+
+  // An abandoned alternate login leaves its server in the engine's preferences.
+  // Change it back only after an explicit selection on an unmanaged device.
+  fun signInWithTailscale() {
+    if (!com.tailscale.ipn.mdm.MDMSettings.loginURL.flow.value.value.isNullOrBlank()) return
+    browserLogin.start { completion ->
+      val prefs =
+          com.tailscale.ipn.ui.model.Ipn.MaskedPrefs().apply {
+            ControlURL = "https://$CONTROL_HOST"
+          }
+      loginActionsDataSource.login(this, prefs, completionHandler = completion)
+    }
+  }
 
   fun startBrowserLogin() {
-    browserLogin.start { completion -> login(completionHandler = completion) }
+    browserLogin.start { completion ->
+      loginActionsDataSource.login(this, completionHandler = completion)
+    }
   }
 
   // The user readable state of the system
@@ -77,19 +145,6 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
   private val _requestVpnPermission = MutableStateFlow(false)
   val requestVpnPermission: StateFlow<Boolean> = _requestVpnPermission
 
-  // Select Taildrop directory
-  private var directoryPickerLauncher: ActivityResultLauncher<Uri?>? = null
-
-  // The list of peers
-  private val _peers = MutableStateFlow<List<PeerSet>>(emptyList())
-  val peers: StateFlow<List<PeerSet>> = _peers
-
-  private val _groupedPeers = MutableStateFlow<List<PeerSet>>(emptyList())
-
-  // The list of peers
-  private val _searchViewPeers = MutableStateFlow<List<PeerSet>>(emptyList())
-  val searchViewPeers: StateFlow<List<PeerSet>> = _searchViewPeers
-
   // The current state of the IPN for determining view visibility
   val ipnState = Notifier.state
 
@@ -103,13 +158,35 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
   var autoFocusSearch by mutableStateOf(true)
     private set
 
-  // True if we should render the key expiry banner
-  val showExpiry: StateFlow<Boolean> = MutableStateFlow(false)
+  // Only watch the current key and policy while the screen is visible. A busy
+  // peer list should never trigger repeated date parsing, and a quiet one must
+  // still show the warning when the threshold passes.
+  val showExpiry: StateFlow<Boolean> =
+      combine(
+              selfNode.map { it?.KeyExpiry }.distinctUntilChanged(),
+              MDMSettings.keyExpirationNotice.flow,
+          ) { expiry, notice ->
+            expiry to notice.value
+          }
+          .distinctUntilChanged()
+          .transformLatest { (expiry, notice) ->
+            val wait = expiryWarningDelay(expiry, notice, Instant.now())
+            if (wait == null || wait > 0) emit(false)
+            if (wait != null) {
+              if (wait > 0) delay(wait)
+              emit(true)
+            }
+          }
+          .stateIn(
+              viewModelScope,
+              SharingStarted.WhileSubscribed(replayExpirationMillis = 0),
+              false,
+          )
 
   // The peer for which the dropdown menu is currently expanded. Null if no menu is expanded
   var expandedMenuPeer: StateFlow<Tailcfg.Node?> = MutableStateFlow(null)
 
-  var pingViewModel: PingViewModel = PingViewModel()
+  val pingViewModel: PingViewModel = PingViewModel()
 
   // Self-contained controller for the Taildrop in-app banner/list sheet.
   val pendingTaildrop: PendingTaildropViewModel = PendingTaildropViewModel()
@@ -117,8 +194,6 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
   val isVpnPrepared: StateFlow<Boolean> = appViewModel.vpnPrepared
 
   val isVpnActive: StateFlow<Boolean> = appViewModel.vpnActive
-
-  private var searchJob: Job? = null
 
   // Icon displayed in the button to present the health view
   val healthIcon: StateFlow<Int?> = MutableStateFlow(null)
@@ -162,9 +237,61 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
     return v != null && v != ""
   }
 
-  private val peerCategorizer = PeerCategorizer()
-  @OptIn(ExperimentalCoroutinesApi::class)
-  private val categorizerDispatcher = Dispatchers.Default.limitedParallelism(1)
+  // MainActivity keeps Home ready across destinations. A short grace
+  // period bridges activity recreation, then the service can run without
+  // maintaining a second device list when the app is in the background.
+  private val visible =
+      SharingStarted.WhileSubscribed(stopTimeoutMillis = 500, replayExpirationMillis = 0)
+
+  private val index =
+      combine(runningMap.deviceListUpdates(), MDMSettings.hiddenNetworkDevices.flow) { map, _ ->
+            map?.let {
+              DeviceIndex(
+                  it.SelfNode.StableID,
+                  PeerCategorizer().apply { regenerateGroupedPeers(it) },
+              )
+            }
+          }
+          .flowOn(Dispatchers.Default)
+          .stateIn(viewModelScope, visible, null)
+
+  internal val homeDevices: StateFlow<HomeDevices> =
+      combine(index, favorites) { current, pins ->
+            val groups = current?.categorizer?.peerSets.orEmpty()
+            HomeDevices(
+                current?.selfId,
+                groups.withPinnedSection(pins?.deviceIds.orEmpty()),
+                groups.associate { it.id to it.title },
+            )
+          }
+          .flowOn(Dispatchers.Default)
+          .stateIn(viewModelScope, visible, HomeDevices(null, emptyList()))
+
+  internal val smartMatches =
+      combine(index, _searchTerm.debounce { if (it.isBlank()) 0L else 120L }, isVpnActive) {
+              current,
+              term,
+              connected ->
+            if (current == null || !connected) null
+            else
+                SmartMatches(
+                    current.selfId,
+                    term,
+                    com.tailscale.ipn.ui.util.resolveDeviceNames(
+                        current.categorizer.peerSets,
+                        term,
+                    ),
+                )
+          }
+          .flowOn(Dispatchers.Default)
+          .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), null)
+
+  val searchViewPeers: StateFlow<List<PeerSet>> =
+      combine(index, _searchTerm.debounce { if (it.isBlank()) 0L else 120L }) { current, term ->
+            current?.categorizer?.groupedAndFilteredPeers(term.trim()).orEmpty()
+          }
+          .flowOn(Dispatchers.Default)
+          .stateIn(viewModelScope, visible, emptyList())
 
   init {
     viewModelScope.launch {
@@ -189,65 +316,23 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
     }
 
     viewModelScope.launch {
-      _searchTerm.debounce(250L.milliseconds).collect { term ->
-        // run the search as a background task
-        searchJob?.cancel()
-        searchJob =
-            launch(categorizerDispatcher) {
-              val filteredPeers = peerCategorizer.groupedAndFilteredPeers(term)
-              _searchViewPeers.value = filteredPeers
-            }
-      }
+      selfNode.map { it?.StableID }.distinctUntilChanged().collect { hidePeerDropdownMenu() }
     }
 
-    // handle grouping
-    viewModelScope.launch {
-      Notifier.netmap.filterNotNull().collectLatest { netmap ->
-        searchJob?.cancel()
-        withContext(categorizerDispatcher) {
-          peerCategorizer.regenerateGroupedPeers(netmap)
-          val filteredPeers = peerCategorizer.groupedAndFilteredPeers(searchTerm.value)
-          _groupedPeers.value = peerCategorizer.peerSets
-          _searchViewPeers.value = filteredPeers
-        }
-      }
-    }
-
-    // transform with favorites
-    viewModelScope.launch {
-      combine(_groupedPeers, favorites) { sets, favs -> sets to favs }
-          .collectLatest { (sets, favs) ->
-            withContext(categorizerDispatcher) {
-              _peers.value = sets.withPinnedSection(favs?.deviceIds.orEmpty())
-            }
-          }
-    }
-
-    // Key expiry
-    viewModelScope.launch {
-      Notifier.netmap.filterNotNull().collect { netmap ->
-        if (netmap.SelfNode.keyDoesNotExpire) {
-          showExpiry.set(false)
-        } else {
-          val expiryNotificationWindowMDM = MDMSettings.keyExpirationNotice.flow.value.value
-          val window =
-              expiryNotificationWindowMDM?.let { TimeUtil.duration(it) } ?: Duration.ofHours(24)
-          showExpiry.set(
-              TimeUtil.isWithinExpiryNotificationWindow(
-                  window,
-                  netmap.SelfNode.KeyExpiry ?: "",
-              )
-          )
-        }
-      }
-    }
     viewModelScope.launch {
       App.get().healthNotifier?.currentIcon?.collect { icon -> healthIcon.set(icon) }
     }
   }
 
+  override fun onCleared() {
+    pingViewModel.handleDismissal()
+    pingViewModel.viewModelScope.cancel()
+    pendingTaildrop.viewModelScope.cancel()
+    vpnPermissionLauncher = null
+  }
+
   fun maybeRequestVpnPermission() {
-    _requestVpnPermission.value = true
+    if (!isToggleInProgress.value) _requestVpnPermission.value = true
   }
 
   fun showVPNPermissionLauncherIfUnauthorized() {
@@ -257,33 +342,26 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
       vpnPermissionLauncher?.launch(vpnIntent)
     } else {
       appViewModel.setVpnPrepared(true)
-      startVPN()
+      if (Notifier.state.value == State.NeedsLogin) startBrowserLogin() else startVPN()
     }
     _requestVpnPermission.value = false // reset
   }
 
   fun toggleVpn(desiredState: Boolean) {
-    if (isToggleInProgress.value) {
-      // Prevent toggling while a previous toggle is in progress
-      return
-    }
+    if (!_isToggleInProgress.compareAndSet(false, true)) return
 
     viewModelScope.launch {
-      _isToggleInProgress.value = true
       try {
         val currentState = Notifier.state.value
-
-        if (desiredState) {
-          // User wants to turn ON the VPN
-          when {
-            currentState != State.Running -> showVPNPermissionLauncherIfUnauthorized()
-          }
-        } else {
-          // User wants to turn OFF the VPN
-          if (currentState == State.Running) {
-            stopVPN()
-          }
+        when {
+          desiredState && (currentState != State.Running || !isVpnActive.value) ->
+              showVPNPermissionLauncherIfUnauthorized()
+          !desiredState && currentState == State.Running -> stopVPN()
+          else -> return@launch
         }
+        // Launching a service merely schedules the change. Ignore rapid
+        // duplicate taps until the service responds, but let a failed start retry.
+        if (isVpnPrepared.value) awaitVpnToggle(desiredState, Notifier.state, isVpnActive)
       } finally {
         _isToggleInProgress.value = false
       }
@@ -306,6 +384,59 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
     // No intent means we're already authorized
     vpnPermissionLauncher = launcher
   }
+}
+
+private fun Netmap.NetworkMap?.sameDeviceList(next: Netmap.NetworkMap?): Boolean {
+  if (this === next) return true
+  if (
+      this == null ||
+          next == null ||
+          Domain != next.Domain ||
+          UserProfiles != next.UserProfiles ||
+          !SelfNode.sameDeviceRow(next.SelfNode)
+  )
+      return false
+  val before = Peers.orEmpty()
+  val after = next.Peers.orEmpty()
+  if (before === after) return true
+  if (before.size != after.size) return false
+  for (i in before.indices) if (!before[i].sameDeviceRow(after[i])) return false
+  return true
+}
+
+// Compare adjacent snapshots, even when skipping an emission. The notifier
+// shares unchanged nodes, so each transport-only patch compares just its own
+// replacements in depth and never accumulates work across skipped updates.
+internal fun Flow<Netmap.NetworkMap?>.deviceListUpdates(): Flow<Netmap.NetworkMap?> = flow {
+  var previous: Netmap.NetworkMap? = null
+  var initial = true
+  collect { current ->
+    if (initial || !previous.sameDeviceList(current)) emit(current)
+    previous = current
+    initial = false
+  }
+}
+
+internal suspend fun awaitVpnToggle(
+    desired: Boolean,
+    state: StateFlow<State>,
+    active: StateFlow<Boolean>,
+) {
+  withTimeoutOrNull(5_000) {
+    combine(state, active) { current, installed ->
+          installed == desired || current == State.NeedsLogin || current == State.NeedsMachineAuth
+        }
+        .first { it }
+  }
+}
+
+internal fun expiryWarningDelay(expiry: String?, notice: String?, now: Instant): Long? {
+  if (expiry.isNullOrBlank() || expiry == "0001-01-01T00:00:00Z") return null
+  return runCatching {
+    val window = notice?.let { TimeUtil.duration(it) } ?: Duration.ofHours(24)
+    Duration.between(now, Instant.parse(expiry).minus(window)).toMillis().coerceAtLeast(0)
+  }
+      .getOrNull()
 }
 
 private fun userStringRes(currentState: State?, previousState: State?, vpnActive: Boolean): Int {

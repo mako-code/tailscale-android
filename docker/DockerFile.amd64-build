@@ -43,5 +43,4 @@ COPY android/gradle android/gradle
 RUN chmod 755 android/gradlew && \
     ./android/gradlew
 
-# Build the android app, bump the playstore version code, and make the tv release
-CMD make clean && make release && make release-tv
+CMD ["make", "waymesh-release"]

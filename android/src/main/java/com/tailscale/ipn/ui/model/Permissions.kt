@@ -16,20 +16,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.tailscale.ipn.R
 
 object Permissions {
   /** Permissions to prompt for on MainView. */
-  val prompt: List<Pair<Permission, () -> Unit>>
+  data class Prompt(val permission: Permission, val request: () -> Unit, val skip: () -> Unit)
+
+  val prompt: List<Prompt>
     @Composable
     get() {
       val context = LocalContext.current
       val activity = LocalActivity.current
 
+      val asked =
+          remember(context) {
+            context.getSharedPreferences("permission-prompts", android.content.Context.MODE_PRIVATE)
+          }
       return all.mapNotNull { permission ->
         fun shouldPrompt(): Boolean =
             activity != null &&
+                !asked.getBoolean(permission.name, false) &&
                 ContextCompat.checkSelfPermission(context, permission.name) !=
                     PackageManager.PERMISSION_GRANTED &&
                 !ActivityCompat.shouldShowRequestPermissionRationale(
@@ -51,7 +59,18 @@ object Permissions {
         }
 
         if (showPrompt.value) {
-          permission to { launcher.launch(permission.name) }
+          val skip: () -> Unit = {
+            showPrompt.value = false
+            asked.edit { putBoolean(permission.name, true) }
+          }
+          Prompt(
+              permission,
+              {
+                skip()
+                launcher.launch(permission.name)
+              },
+              skip,
+          )
         } else {
           null
         }

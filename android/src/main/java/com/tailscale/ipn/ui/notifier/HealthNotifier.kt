@@ -7,9 +7,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.tailscale.ipn.App
 import com.tailscale.ipn.R
-import com.tailscale.ipn.UninitializedApp.Companion.notificationManager
 import com.tailscale.ipn.ui.model.Health
 import com.tailscale.ipn.ui.model.Health.UnhealthyState
 import com.tailscale.ipn.ui.model.Ipn
@@ -31,6 +31,7 @@ class HealthNotifier(
     healthStateFlow: StateFlow<Health.State?>,
     ipnStateFlow: StateFlow<Ipn.State>,
     scope: CoroutineScope,
+    private val notificationManager: NotificationManagerCompat,
 ) {
   companion object {
     const val HEALTH_CHANNEL_ID = "tailscale-health"
@@ -74,66 +75,35 @@ class HealthNotifier(
           }
           .collect { health ->
             TSLog.d(TAG, "Health updated: ${health?.Warnings?.keys?.sorted()}")
-            health?.Warnings?.values?.filterNotNull()?.toTypedArray()?.let(::notifyHealthUpdated)
+            notifyHealthUpdated(health?.Warnings?.values.orEmpty().filterNotNull())
           }
     }
   }
 
-  private fun notifyHealthUpdated(warnings: Array<UnhealthyState>) {
-    val warningsBeforeAdd = currentWarnings.value
-    val currentWarnableCodes = warnings.map { it.WarnableCode }.toSet()
-    val addedWarnings: MutableSet<UnhealthyState> = mutableSetOf()
-    val removedByNewDependency: MutableSet<UnhealthyState> = mutableSetOf()
-    val isWarmingUp = warnings.any { it.WarnableCode == "warming-up" }
+  private fun notifyHealthUpdated(warnings: List<UnhealthyState>) {
+    val codes = warnings.mapTo(hashSetOf()) { it.WarnableCode }
+    val before = currentWarnings.value.associateBy { it.WarnableCode }
+    val next =
+        warnings
+            .filter {
+              it.WarnableCode !in ignoredWarnableCodes &&
+                  !it.hiddenByDependencies(codes) &&
+                  ("warming-up" !in codes || it == before[it.WarnableCode])
+            }
+            .associateBy { it.WarnableCode }
 
-    /**
-     * dropDependenciesForAddedWarning checks if there is any warning in `warningsBeforeAdd` that
-     * needs to be removed because the new warning `w` is listed as a dependency of a warning
-     * already in `warningsBeforeAdd`, and removes it.
-     */
-    fun dropDependenciesForAddedWarning(w: UnhealthyState) {
-      for (warning in warningsBeforeAdd) {
-        warning.DependsOn?.let {
-          if (it.contains(w.WarnableCode)) {
-            removedByNewDependency.add(warning)
-          }
-        }
-      }
+    // Notification IDs are stable by code. Updating a warning and then
+    // cancelling its old text would also cancel its replacement.
+    for ((code, old) in before) {
+      if (old.Severity == Health.Severity.high && next[code]?.Severity != Health.Severity.high)
+          notificationManager.cancel(code.hashCode())
     }
-
-    for (warning in warnings) {
-      if (ignoredWarnableCodes.contains(warning.WarnableCode)) {
-        continue
-      }
-
-      addedWarnings.add(warning)
-
-      if (this.currentWarnings.value.contains(warning)) {
-        // Already notified, skip
-        continue
-      } else if (warning.hiddenByDependencies(currentWarnableCodes)) {
-        // Ignore this warning because a dependency is also unhealthy
-        TSLog.d(TAG, "Ignoring ${warning.WarnableCode} because of dependency")
-        continue
-      } else if (!isWarmingUp) {
-        TSLog.d(TAG, "Adding health warning: ${warning.WarnableCode}")
-        this.currentWarnings.set(this.currentWarnings.value + warning)
-        dropDependenciesForAddedWarning(warning)
-        if (warning.Severity == Health.Severity.high) {
-          this.sendNotification(warning.Title, warning.Text, warning.WarnableCode)
-        }
-      } else {
-        TSLog.d(TAG, "Ignoring ${warning.WarnableCode} because warming up")
-      }
+    for ((code, warning) in next) {
+      if (warning.Severity == Health.Severity.high && warning != before[code])
+          sendNotification(warning.Title, warning.Text, code)
     }
-
-    val warningsToDrop = warningsBeforeAdd.minus(addedWarnings).union(removedByNewDependency)
-    if (warningsToDrop.isNotEmpty()) {
-      TSLog.d(TAG, "Dropping health warnings with codes $warningsToDrop")
-      this.removeNotifications(warningsToDrop)
-    }
-    currentWarnings.set(this.currentWarnings.value.subtract(warningsToDrop))
-    this.updateIcon()
+    currentWarnings.set(next.values.toSet())
+    updateIcon()
   }
 
   /**
@@ -164,6 +134,7 @@ class HealthNotifier(
     val notification =
         NotificationCompat.Builder(App.get().applicationContext, HEALTH_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
+            .setOnlyAlertOnce(true)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -192,7 +163,6 @@ class HealthNotifier(
   }
 
   private fun removeNotifications(warnings: Set<UnhealthyState>) {
-    TSLog.d(TAG, "Removing notifications for $warnings")
     for (warning in warnings) {
       notificationManager.cancel(warning.WarnableCode.hashCode())
     }

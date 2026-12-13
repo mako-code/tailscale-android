@@ -11,6 +11,8 @@ var (
 	// onVPNRequested receives global IPNService references when
 	// a VPN connection is requested.
 	onVPNRequested = make(chan IPNService)
+	// onRefreshVPN requests a new builder for changes to Android app rules.
+	onRefreshVPN = make(chan string)
 	// onDisconnect receives global IPNService references when
 	// disconnecting.
 	onDisconnect = make(chan IPNService)

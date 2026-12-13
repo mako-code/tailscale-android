@@ -49,7 +49,6 @@ import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.theme.AppTheme
 import com.tailscale.ipn.ui.util.AndroidTVUtil
 import com.tailscale.ipn.ui.util.Lists
-import com.tailscale.ipn.ui.util.itemsWithDividers
 import com.tailscale.ipn.ui.viewModel.UserSwitcherNav
 import com.tailscale.ipn.ui.viewModel.UserSwitcherViewModel
 import com.tailscale.ipn.ui.viewModel.UserSwitcherViewModelFactory
@@ -78,12 +77,7 @@ fun UserSwitcherView(
 
   var menuExpanded by remember { mutableStateOf(false) }
 
-  // When switch is invoked, this stores the ID of the user we're trying to switch to
-  // so we can decorate it with a spinner.  The actual logged in user will not change
-  // until we get our first netmap update back with the new userId for SelfNode.
-  // (jonathan) TODO: This user switch is not immediate.  We may need to represent the
-  // "switching users" state globally (if ipnState is insufficient)
-  var nextUserId by remember { mutableStateOf<String?>(null) }
+  val nextUserId by userSwitcherViewModel.switchingTo.collectAsStateWithLifecycle()
 
   UserSwitcherScreen(
       state =
@@ -96,11 +90,9 @@ fun UserSwitcherView(
           ),
       toggleHeaderMenu = { menuExpanded = it },
       switchProfile = { profile ->
-        nextUserId = profile.ID
         userSwitcherViewModel.switchProfile(profile) { result ->
           if (result.isFailure) {
-            userSwitcherViewModel.showErrorDialog(ErrorDialogType.LOGOUT_FAILED)
-            nextUserId = null
+            userSwitcherViewModel.showErrorDialog(ErrorDialogType.SWITCH_USER_FAILED)
           } else {
             userSwitcherNav.onNavigateHome()
           }
@@ -263,44 +255,72 @@ private fun UserSwitcherScreen(
         modifier = Modifier.padding(innerPadding).fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      LazyColumn {
-        itemsWithDividers(state.users) { user ->
-          if (user.ID == state.currentUser?.ID) {
-            UserView(profile = user, isTv = isTv, actionState = UserActionState.CURRENT)
-          } else {
-            val state =
-                if (user.ID == state.nextUserId) UserActionState.SWITCHING else UserActionState.NONE
-            UserView(
-                profile = user,
-                isTv = isTv,
-                actionState = state,
-                onClick = { switchProfile(user) },
-            )
-          }
-        }
-
+      LazyColumn(Modifier.padding(horizontal = if (isTv) 0.dp else 16.dp)) {
+        if (!isTv)
+            item {
+              Text(
+                  stringResource(R.string.wm_accounts_help),
+                  Modifier.padding(vertical = 16.dp),
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+        if (state.users.isNotEmpty())
+            item("profiles") {
+              SettingsGroup(inset = false) {
+                state.users.forEachIndexed { index, user ->
+                  if (index > 0) Lists.ItemDivider()
+                  if (user.ID == state.currentUser?.ID) {
+                    UserView(profile = user, isTv = isTv, actionState = UserActionState.CURRENT)
+                  } else {
+                    val state =
+                        if (user.ID == state.nextUserId) UserActionState.SWITCHING
+                        else UserActionState.NONE
+                    UserView(
+                        profile = user,
+                        isTv = isTv,
+                        actionState = state,
+                        onClick = { switchProfile(user) },
+                    )
+                  }
+                }
+              }
+            }
         item {
           Lists.SectionDivider()
-          ListItemText(R.string.add_account, onClick = addProfile)
-
-          Lists.ItemDivider()
-          ListItemText(R.string.reauthenticate, onClick = login)
-
-          if (state.currentUser != null) {
-            Lists.ItemDivider()
-            ListItemText(
-                R.string.log_out,
-                destructive = true,
-                onClick = logout,
-            )
-          }
+          if (isTv) ListItemText(R.string.add_account, onClick = addProfile)
+          else
+              Panel {
+                WaymeshLink(R.drawable.wm_phone, R.string.add_account, addProfile)
+                WaymeshLink(
+                    R.drawable.wm_server,
+                    R.string.custom_control_menu,
+                    nav.onNavigateCustomControl,
+                )
+                WaymeshLink(R.drawable.wm_shield, R.string.auth_key_menu, nav.onNavigateToAuthKey)
+              }
 
           Lists.SectionDivider()
-          ListItemText(
-              R.string.delete_tailnet,
-              destructive = true,
-              onClick = showDeleteDialog,
-          )
+          SettingsGroup(inset = false) {
+            ListItemText(R.string.reauthenticate, onClick = login)
+
+            if (state.currentUser != null) {
+              Lists.ItemDivider()
+              ListItemText(
+                  R.string.log_out,
+                  destructive = true,
+                  onClick = logout,
+              )
+            }
+          }
+          Lists.SectionDivider()
+          SettingsGroup(inset = false) {
+            ListItemText(
+                R.string.delete_tailnet,
+                destructive = true,
+                onClick = showDeleteDialog,
+            )
+          }
         }
       }
     }

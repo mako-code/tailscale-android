@@ -41,9 +41,16 @@ func openAccountsMenuItem(t *testing.T, e *androidEnv, item string) {
 	tap(t, e.adb, waitForAppNode(t, e, item, withText(item)))
 }
 
-func addAccount(t *testing.T, e *androidEnv, menuItem, screenText, value string) {
+func addAccount(t *testing.T, e *androidEnv, menuItem, screenText, value string, setup bool) {
 	t.Helper()
-	openAccountsMenuItem(t, e, appString(t, menuItem))
+	if setup {
+		n := waitForAppNode(t, e, "other sign-in options", withText(appString(t, strSetupOther)))
+		tap(t, e.adb, n)
+		choice := appString(t, menuItem)
+		tap(t, e.adb, waitForAppNode(t, e, choice, withText(choice)))
+	} else {
+		openAccountsMenuItem(t, e, appString(t, menuItem))
+	}
 	text := appString(t, screenText)
 	waitForAppNode(t, e, text, withText(text))
 	typeInto(t, e.adb, waitForAppNode(t, e, "the text field", withClass(editTextClass)), value)
@@ -52,8 +59,8 @@ func addAccount(t *testing.T, e *androidEnv, menuItem, screenText, value string)
 
 func addAccountWithCustomServer(t *testing.T, e *androidEnv) {
 	t.Helper()
-	addAccount(t, e, strCustomControlMenu, strCustomControlDesc, e.controlURL)
-	loginToJoin := appString(t, strLoginToJoin)
+	addAccount(t, e, strCustomControlMenu, strCustomControlDesc, e.controlURL, true)
+	loginToJoin := appString(t, strSetupOther)
 	failed := appString(t, strAddProfileFailed)
 	n := waitForAppNode(t, e, "the main screen after adding the server", func(n uiNode) bool {
 		return n.Text == loginToJoin || n.Text == failed
@@ -65,13 +72,14 @@ func addAccountWithCustomServer(t *testing.T, e *androidEnv) {
 
 func addAccountWithAuthKey(t *testing.T, e *androidEnv) {
 	t.Helper()
-	addAccount(t, e, strAuthKeyMenu, strAuthKeyExplanation, authKey)
+	addAccount(t, e, strAuthKeyMenu, strAuthKeyExplanation, authKey, true)
 }
 
 func allowNotifications(t *testing.T, e *androidEnv) {
 	t.Helper()
-	tap(t, e.adb, waitForAppNode(t, e, "the notifications prompt", withText(appString(t, strContinue))))
+	tap(t, e.adb, waitForAppNode(t, e, "the optional status switch", withText(appString(t, strLiveStatus))))
 	tap(t, e.adb, waitForNode(t, e.adb, "the notifications permission dialog", withResourceIDSuffix(":id/permission_allow_button")))
+	tap(t, e.adb, waitForAppNode(t, e, "finish setup", withText(appString(t, strSetupDone))))
 }
 
 func checkSettingsShowServer(t *testing.T, e *androidEnv) {
@@ -101,7 +109,7 @@ func logIn(t *testing.T, e *androidEnv, b *browserTailnet) string {
 	b.requireLoginPage(t, e)
 	showMainScreen(t, e)
 	visits := b.visits.Load()
-	addAccount(t, e, strCustomControlMenu, strCustomControlDesc, b.controlURL)
+	addAccount(t, e, strCustomControlMenu, strCustomControlDesc, b.controlURL, false)
 	b.waitForVisits(t, visits+1)
 	showMainScreen(t, e)
 	waitForConnected(t, e)
@@ -116,7 +124,7 @@ func fastUserSwitching(t *testing.T, e *androidEnv, b *browserTailnet, first str
 	tap(t, e.adb, waitForAppNode(t, e, add, withText(add)))
 	showMainScreen(t, e)
 	visits := b.visits.Load()
-	addAccount(t, e, strCustomControlMenu, strCustomControlDesc, b.controlURL)
+	addAccount(t, e, strCustomControlMenu, strCustomControlDesc, b.controlURL, false)
 	b.waitForVisits(t, visits+1)
 	showMainScreen(t, e)
 	waitForConnected(t, e)
@@ -209,6 +217,7 @@ func (e *androidEnv) startBrowserTailnet(t *testing.T) *browserTailnet {
 	}}
 	mux := http.NewServeMux()
 	mux.Handle("/", b.control)
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	// testcontrol has no sign-in page, so visiting one completes the sign-in.
 	mux.HandleFunc("/auth/", func(w http.ResponseWriter, r *http.Request) {
 		if !b.control.CompleteAuth(r.URL.Path) {
@@ -314,7 +323,7 @@ func (e *androidEnv) waitForNewIdentity(t *testing.T, b *browserTailnet, previou
 }
 
 func TestCurrentAccount(t *testing.T) {
-	const dump = `<hierarchy rotation="0"><node package="com.tailscale.ipn" bounds="[0,0][1080,2400]"><node checked="%v" bounds="[0,300][1080,480]"><node text="user-2@fake-control.example.net" bounds="[150,320][800,370]" /></node><node clickable="true" checked="%v" bounds="[0,480][1080,660]"><node text="user-3@fake-control.example.net" bounds="[150,500][800,550]" /></node></node></hierarchy>`
+	const dump = `<hierarchy rotation="0"><node package="app.waymesh.android" bounds="[0,0][1080,2400]"><node checked="%v" bounds="[0,300][1080,480]"><node text="user-2@fake-control.example.net" bounds="[150,320][800,370]" /></node><node clickable="true" checked="%v" bounds="[0,480][1080,660]"><node text="user-3@fake-control.example.net" bounds="[150,500][800,550]" /></node></node></hierarchy>`
 	for _, tt := range []struct {
 		name          string
 		first, second bool

@@ -13,8 +13,12 @@ import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.notifier.SelfNodeUpdate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 interface DNSSettingsDataSource {
+  val vpnActive: StateFlow<Boolean>
+  val dnsWarning: kotlinx.coroutines.flow.Flow<Boolean>
   val prefs: StateFlow<Ipn.Prefs?>
   val dnsSettingsPolicy: StateFlow<SettingState<AlwaysNeverUserDecides>>
   val state: StateFlow<Ipn.State>
@@ -33,6 +37,15 @@ interface DNSSettingsDataSource {
 }
 
 class DNSSettingsDataSourceImpl : DNSSettingsDataSource {
+  override val vpnActive = com.tailscale.ipn.App.get().getAppScopedViewModel().vpnActive
+  override val dnsWarning =
+      Notifier.health
+          .map { health ->
+            health?.Warnings?.any { (code, warning) ->
+              warning != null && code.contains("dns", true)
+            } == true
+          }
+          .distinctUntilChanged()
   override val prefs = Notifier.prefs
   override val dnsSettingsPolicy = MDMSettings.useTailscaleDNSSettings.flow
   override val state = Notifier.state

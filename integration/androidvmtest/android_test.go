@@ -60,11 +60,11 @@ var (
 )
 
 const (
-	androidPackage    = "com.tailscale.ipn"
-	mainActivity      = androidPackage + "/.MainActivity"
+	androidPackage    = "app.waymesh.android"
+	mainActivity      = androidPackage + "/com.tailscale.ipn.MainActivity"
 	probePackage      = "com.tailscale.ipn.integrationprobe"
 	probeReceiver     = probePackage + "/.NetprobeReceiver"
-	loginAction       = "com.tailscale.ipn.integration.LOGIN"
+	loginAction       = "app.waymesh.android.integration.LOGIN"
 	authKey           = "tskey-integration-android"
 	debugKeystorePass = "android"
 	wantBody          = "hello-from-tsnet-android-integration"
@@ -172,7 +172,7 @@ func (e *androidEnv) loginWithDebugBroadcast(t *testing.T) {
 	e.adb.shell(t,
 		"am", "broadcast",
 		"-a", loginAction,
-		"-n", androidPackage+"/.IPNReceiver",
+		"-n", androidPackage+"/com.tailscale.ipn.IntegrationLoginReceiver",
 		"--include-stopped-packages",
 		"--es", "control_url", e.controlURL,
 		"--es", "auth_key", authKey,

@@ -12,6 +12,7 @@ import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.util.TaildropUsageTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 data class TaildropPeers(
     val recent: List<Tailcfg.Node>,
@@ -19,6 +20,9 @@ data class TaildropPeers(
 )
 
 interface TaildropDataSource {
+  val peerChanges: kotlinx.coroutines.flow.Flow<*>
+    get() = kotlinx.coroutines.flow.flowOf(Unit)
+
   val requestedTransfers: StateFlow<List<Ipn.OutgoingFile>>
   val state: StateFlow<Ipn.State>
   val outgoingFiles: StateFlow<List<Ipn.OutgoingFile>?>
@@ -31,7 +35,7 @@ interface TaildropDataSource {
   fun sendFiles(
       peer: Tailcfg.Node,
       files: List<Ipn.OutgoingFile>,
-      completionHandler: (Result<String>) -> Unit,
+      completionHandler: (String, Result<String>) -> Unit,
   )
 
   fun startVPN()
@@ -44,6 +48,7 @@ class TaildropDataSourceImpl(
 ) : TaildropDataSource {
   private val appContext = context.applicationContext
 
+  override val peerChanges = Notifier.netmap
   override val state = Notifier.state
   override val outgoingFiles = Notifier.outgoingFiles
 
@@ -75,14 +80,26 @@ class TaildropDataSourceImpl(
   override fun sendFiles(
       peer: Tailcfg.Node,
       files: List<Ipn.OutgoingFile>,
-      completionHandler: (Result<String>) -> Unit,
+      completionHandler: (String, Result<String>) -> Unit,
   ) {
-    Client(applicationScope).putTaildropFiles(appContext, peer.StableID, files) { result ->
-      result.onSuccess {
-        val userID = Notifier.netmap.value?.SelfNode?.User ?: 0L
-        TaildropUsageTracker.updateLastUsed(appContext, userID, peer.StableID)
+    applicationScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      // The multipart endpoint keys its manifest by name and can report successful
+      // progress even when the receiver returns an HTTP error. Serialize independent
+      // requests so each file gets an authoritative response, including duplicate names.
+      val client = Client(applicationScope)
+      var recorded = false
+      for (file in files) {
+        val result =
+            com.tailscale.ipn.awaitSingleCallback<String> { done ->
+              client.putTaildropFiles(appContext, peer.StableID, listOf(file), done)
+            }
+        completionHandler(file.ID, result)
+        if (result.isSuccess && !recorded) {
+          recorded = true
+          val userID = Notifier.netmap.value?.SelfNode?.User ?: 0L
+          TaildropUsageTracker.updateLastUsed(appContext, userID, peer.StableID)
+        }
       }
-      completionHandler(result)
     }
   }
 

@@ -1,1 +1,1 @@
-Mesh VPN based on WireGuard
+Reach your Tailscale devices, check connections and send files from Android.

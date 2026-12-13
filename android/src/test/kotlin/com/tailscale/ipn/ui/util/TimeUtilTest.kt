@@ -3,6 +3,7 @@
 
 package com.tailscale.ipn.ui.util
 
+import com.tailscale.ipn.R
 import com.tailscale.ipn.util.TSLog
 import com.tailscale.ipn.util.TSLog.LibtailscaleWrapper
 import java.time.Duration
@@ -35,6 +36,38 @@ class TimeUtilTest {
   fun tearDown() {
     // Reset TSLog after each test to avoid side effects
     TSLog.libtailscaleWrapper = originalWrapper
+  }
+
+  @Test
+  fun expiryAtUnitBoundariesUsesSingularQuantities() {
+    val boundaries =
+        listOf(
+            Triple(60L, R.plurals.ago_x_minutes, R.plurals.in_x_minutes),
+            Triple(3600L, R.plurals.ago_x_hours, R.plurals.in_x_hours),
+            Triple(86400L, R.plurals.ago_x_days, R.plurals.in_x_days),
+            Triple(2592000L, R.plurals.ago_x_months, R.plurals.in_x_months),
+        )
+    for ((seconds, past, future) in boundaries) {
+      val millis = seconds * 1000
+      assertEquals(
+          ComposableStringFormatter.Quantity(past, 1),
+          TimeUtil.expiryLabel(-millis).quantity,
+      )
+      assertEquals(
+          ComposableStringFormatter.Quantity(future, 1),
+          TimeUtil.expiryLabel(millis).quantity,
+      )
+      assertEquals(
+          ComposableStringFormatter.Quantity(future, 2),
+          TimeUtil.expiryLabel(2 * millis).quantity,
+      )
+    }
+  }
+
+  @Test
+  fun expiryUnderOneMinutePreservesDirection() {
+    assertEquals(R.string.ago_under_a_minute, TimeUtil.expiryLabel(-1).stringRes)
+    assertEquals(R.string.in_under_a_minute, TimeUtil.expiryLabel(59999).stringRes)
   }
 
   @Test

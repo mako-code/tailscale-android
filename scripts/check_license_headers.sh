@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # check_license_headers.sh checks that source files in the given
-# directory tree have a correct-looking Tailscale license header.
+# directory tree have a recognized project license header.
 
 check_file() {
 	got=$1
@@ -15,7 +15,8 @@ check_file() {
 // SPDX-License-Identifier: BSD-3-Clause
 EOF
 	)
-	if [ "$got" = "$want" ]; then
+	waymesh=$(printf '%s\n' '// Copyright (c) Waymesh contributors' '// SPDX-License-Identifier: BSD-3-Clause')
+	if [ "$got" = "$want" ] || [ "$got" = "$waymesh" ]; then
 		return 0
 	fi
 	return 1
@@ -27,7 +28,7 @@ if [ $# != 1 ]; then
 fi
 
 fail=0
-for file in $(find $1 \( -name '*.go' -or -name '*.tsx' -or -name '*.ts' -or -name '*.kt' -or -name '*.java' -not -name '*.config.ts' \) -not -path '*/.git/*' -not -path '*/node_modules/*'); do
+for file in $(find $1 \( -name '*.go' -or -name '*.tsx' -or -name '*.ts' -or -name '*.kt' -or -name '*.java' -not -name '*.config.ts' \) -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/android/build/*'); do
 	case $file in
 	*)
 		header="$(head -2 $file)"

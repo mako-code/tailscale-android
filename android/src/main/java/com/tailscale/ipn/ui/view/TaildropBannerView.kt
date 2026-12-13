@@ -22,22 +22,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.theme.onWarning
 import com.tailscale.ipn.ui.theme.warning
@@ -48,41 +51,42 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun TaildropBannerView(viewModel: PendingTaildropViewModel) {
-  val items by viewModel.pendingItems.collectAsState()
+  val items by viewModel.pendingItems.collectAsStateWithLifecycle()
   val context = LocalContext.current
 
   if (items.isEmpty()) return
 
   val onlyItem = items.singleOrNull()
-  val inlineShareItem = onlyItem as? PendingTaildropViewModel.PendingTaildropItem.InlineShareItem
 
   val density = LocalDensity.current
   val dismissThresholdPx = with(density) { 60.dp.toPx() }
   val flingPx = with(density) { 800.dp.toPx() }
-  val flingTriggerPx = with(density) { 667.dp.toPx() }
+  var dismissing by remember(onlyItem?.id) { mutableStateOf(false) }
   val fadeRangePx = with(density) { 200.dp.toPx() }
 
-  var dragOffsetPx by remember { mutableStateOf(0f) }
+  var dragOffsetPx by remember(onlyItem?.id) { mutableFloatStateOf(0f) }
   val animatedOffset by
-      animateFloatAsState(targetValue = dragOffsetPx, animationSpec = tween(durationMillis = 60))
-  val opacity = 1f - (abs(animatedOffset) / fadeRangePx).coerceAtMost(0.5f)
-
-  LaunchedEffect(onlyItem?.id) { dragOffsetPx = 0f }
+      key(onlyItem?.id) {
+        animateFloatAsState(targetValue = dragOffsetPx, animationSpec = tween(durationMillis = 60))
+      }
 
   Surface(
       modifier =
           Modifier.fillMaxWidth()
               .padding(horizontal = 16.dp, vertical = 8.dp)
               .offset { IntOffset(animatedOffset.toInt(), 0) }
-              .alpha(opacity)
-              .pointerInput(inlineShareItem?.id) {
-                if (inlineShareItem == null) return@pointerInput
+              .graphicsLayer { alpha = 1f - (abs(animatedOffset) / fadeRangePx).coerceAtMost(0.5f) }
+              .pointerInput(onlyItem?.id) {
+                if (onlyItem == null) return@pointerInput
                 detectHorizontalDragGestures(
+                    onDragCancel = { dragOffsetPx = 0f },
                     onDragEnd = {
                       dragOffsetPx =
                           when {
-                            abs(dragOffsetPx) > dismissThresholdPx ->
-                                if (dragOffsetPx > 0) flingPx else -flingPx
+                            abs(dragOffsetPx) > dismissThresholdPx -> {
+                              dismissing = true
+                              if (dragOffsetPx > 0) flingPx else -flingPx
+                            }
                             else -> 0f
                           }
                     },
@@ -125,10 +129,11 @@ fun TaildropBannerView(viewModel: PendingTaildropViewModel) {
     }
   }
 
-  LaunchedEffect(dragOffsetPx, inlineShareItem?.id) {
-    if (inlineShareItem != null && abs(dragOffsetPx) >= flingTriggerPx) {
+  LaunchedEffect(dismissing, onlyItem?.id) {
+    if (onlyItem != null && dismissing) {
       delay(120)
-      viewModel.dismiss(context, inlineShareItem)
+      viewModel.dismiss(context, onlyItem)
+      dismissing = false
       dragOffsetPx = 0f
     }
   }
@@ -146,7 +151,8 @@ private fun iconFor(items: List<PendingTaildropViewModel.PendingTaildropItem>): 
 @Composable
 private fun titleFor(items: List<PendingTaildropViewModel.PendingTaildropItem>): String {
   val only =
-      items.singleOrNull() ?: return stringResource(R.string.taildrop_pending_count, items.size)
+      items.singleOrNull()
+          ?: return pluralStringResource(R.plurals.taildrop_pending_count, items.size, items.size)
   return when (only) {
     is PendingTaildropViewModel.PendingTaildropItem.File ->
         stringResource(R.string.taildrop_file_received)

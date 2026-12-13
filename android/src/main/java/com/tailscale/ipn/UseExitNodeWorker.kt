@@ -51,6 +51,7 @@ class UseExitNodeWorker(appContext: Context, workerParams: WorkerParameters) :
   override suspend fun getForegroundInfo(): ForegroundInfo = workerForegroundInfo()
 
   override suspend fun doWork(): Result {
+    if (!ExternalAutomation.allowed(applicationContext)) return Result.failure()
     val app = UninitializedApp.get()
     suspend fun runAndGetResult(): String? {
       val exitNodeName = inputData.getString(EXIT_NODE_NAME)
@@ -128,7 +129,7 @@ class UseExitNodeWorker(appContext: Context, workerParams: WorkerParameters) :
               .setContentIntent(pendingIntent)
               .build()
 
-      app.notifyStatus(notification)
+      app.notifyStatus(notification, UninitializedApp.STATUS_EXIT_NODE_FAILURE_NOTIFICATION_ID)
 
       Result.failure(Data.Builder().putString(ERROR_KEY, result).build())
     } else {

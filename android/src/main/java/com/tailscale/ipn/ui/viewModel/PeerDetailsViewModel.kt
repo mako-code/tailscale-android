@@ -12,12 +12,26 @@ import com.tailscale.ipn.ui.model.Netmap
 import com.tailscale.ipn.ui.model.StableNodeID
 import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.util.ComposableStringFormatter
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 data class PeerSettingInfo(val titleRes: Int, val value: ComposableStringFormatter)
+
+// Resolve both sides from one map so a profile change never draws the
+// previous peer with the new account's actions, even for one frame.
+internal data class PeerSelection(
+    val node: Tailcfg.Node,
+    val isSelf: Boolean,
+    val sameOwner: Boolean,
+)
+
+internal fun Netmap.NetworkMap?.selectionFor(id: StableNodeID): PeerSelection? {
+  val peer = this?.getPeer(id) ?: return null
+  return PeerSelection(peer, SelfNode.StableID == peer.StableID, SelfNode.User == peer.User)
+}
 
 class PeerDetailsViewModelFactory(
     private val nodeId: StableNodeID,
@@ -38,9 +52,8 @@ class PeerDetailsViewModel(
     val pingViewModel: PingViewModel,
     private val dataSource: PeerDetailsDataSource,
 ) : ViewModel() {
-  val netmap: StateFlow<Netmap.NetworkMap?> = dataSource.netmap
-  private val _node = MutableStateFlow<Tailcfg.Node?>(null)
-  val node: StateFlow<Tailcfg.Node?> = _node.asStateFlow()
+  private val _selection = MutableStateFlow<PeerSelection?>(null)
+  internal val selection = _selection.asStateFlow()
   private val _isPinging = MutableStateFlow(false)
   val isPinging: StateFlow<Boolean> = _isPinging.asStateFlow()
 
@@ -48,16 +61,32 @@ class PeerDetailsViewModel(
   val isWritingFavorites: StateFlow<Boolean> = dataSource.isWritingFavorites
 
   init {
-    viewModelScope.launch {
+    // Resolve the initial StateFlow snapshot before the first composition
+    // without scanning the same peer table again in an initializer.
+    viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
       dataSource.netmap.collect { netmap ->
-        netmap?.getPeer(nodeId)?.let { peer -> _node.value = peer }
+        val next = netmap.selectionFor(nodeId)
+        val current = _selection.value
+        if (_isPinging.value && (next == null || next.node.Key != current?.node?.Key))
+            onPingDismissal()
+        // The labels don't use transport paths. Ping resolves the current
+        // node directly at the time of the request.
+        if (
+            next?.sameOwner != current?.sameOwner ||
+                next?.isSelf != current?.isSelf ||
+                !current?.node.sameDeviceRow(next?.node)
+        ) {
+          _selection.value = next
+        }
       }
     }
   }
 
   fun startPing() {
+    val current = dataSource.netmap.value?.getPeer(nodeId) ?: return
+    if (_isPinging.value) return
+    pingViewModel.startPing(current)
     _isPinging.value = true
-    node.value?.let { pingViewModel.startPing(it) }
   }
 
   fun onPingDismissal() {
@@ -66,6 +95,6 @@ class PeerDetailsViewModel(
   }
 
   fun togglePin() {
-    node.value?.let { dataSource.toggleFavorite(it.StableID) }
+    dataSource.netmap.value?.getPeer(nodeId)?.let { dataSource.toggleFavorite(it.StableID) }
   }
 }

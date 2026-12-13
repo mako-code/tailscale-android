@@ -3,11 +3,13 @@
 
 package com.tailscale.ipn;
 
+import android.annotation.SuppressLint;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
+import com.tailscale.ipn.mdm.MDMSettings;
 
 public class QuickToggleService extends TileService {
     // lock protects the static fields below it.
@@ -30,7 +32,7 @@ public class QuickToggleService extends TileService {
         if (t == null) {
             return;
         }
-        t.setLabel("Tailscale");
+        t.setLabel(app.getString(R.string.tile_name));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             t.setSubtitle(act ? app.getString(R.string.connected) : app.getString(R.string.not_connected));
         }
@@ -79,16 +81,18 @@ public class QuickToggleService extends TileService {
         onTileClick();
     }
 
-    private void onTileClick() {                                                                                                                          
-      UninitializedApp app = UninitializedApp.get();                                                                                                    
-      boolean needsToStop;                                                                                                                            
+    private void onTileClick() {
+      UninitializedApp app = UninitializedApp.get();
+      boolean needsToStop;
       synchronized (lock) {
           needsToStop = isRunning;
       }
       if (needsToStop) {
-          app.stopVPN();
+          if (!MDMSettings.INSTANCE.getForceEnabled().getFlow().getValue().getValue()) {
+              app.stopVPN();
+          }
       } else {
-          boolean vpnPrepared = App.get().getAppScopedViewModel().getVpnPrepared().getValue();
+          boolean vpnPrepared = android.net.VpnService.prepare(this) == null;
           if (vpnPrepared) {
               app.startVPN();
           } else {
@@ -97,9 +101,12 @@ public class QuickToggleService extends TileService {
       }
     }
 
+    // The Intent overload only runs below API 34, where the PendingIntent overload is absent.
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     @SuppressWarnings("deprecation")
     private void launchMainActivity() {
       Intent i = getPackageManager().getLaunchIntentForPackage(getPackageName());
+      if (i == null) return;
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         // Request code for opening activity.
           startActivityAndCollapse(PendingIntent.getActivity(this, 0, i,

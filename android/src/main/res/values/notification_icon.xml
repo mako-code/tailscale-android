@@ -1,0 +1,3 @@
+<resources>
+    <item type="drawable" name="ic_notification">@drawable/waymesh_mark</item>
+</resources>

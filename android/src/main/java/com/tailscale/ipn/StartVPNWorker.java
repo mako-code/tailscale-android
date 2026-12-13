@@ -36,6 +36,10 @@ public final class StartVPNWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        if (!getInputData().getBoolean(IPNReceiver.LOCAL_ACTION, false)
+                && !ExternalAutomation.allowed(getApplicationContext())) {
+            return Result.failure();
+        }
         UninitializedApp app = UninitializedApp.get();
         boolean ableToStartVPN = app.isAbleToStartVPN();
         if (ableToStartVPN) {

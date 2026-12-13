@@ -9,16 +9,29 @@ import android.os.Build
 import java.net.InetAddress
 import libtailscale.ParcelFileDescriptor
 
+internal fun inheritPrivateDns(
+    named: Boolean,
+    managed: Boolean,
+    exit: Boolean,
+    defaultRoute: Boolean,
+) = named && !managed && !exit && !defaultRoute
+
 class VPNServiceBuilder(private val builder: VpnService.Builder) : libtailscale.VPNServiceBuilder {
+  // Routes arrive after DNS from Go. Decide only when the complete route set is known.
+  private val servers = mutableListOf<String>()
+  private val domains = mutableListOf<String>()
+  private var defaultRoute = false
+
   override fun addAddress(p0: String, p1: Int) {
     builder.addAddress(p0, p1)
   }
 
   override fun addDNSServer(p0: String) {
-    builder.addDnsServer(p0)
+    servers.add(p0)
   }
 
   override fun addRoute(p0: String, p1: Int) {
+    if (p1 == 0) defaultRoute = true
     builder.addRoute(p0, p1)
   }
 
@@ -32,10 +45,24 @@ class VPNServiceBuilder(private val builder: VpnService.Builder) : libtailscale.
   }
 
   override fun addSearchDomain(p0: String) {
-    builder.addSearchDomain(p0)
+    domains.add(p0)
   }
 
   override fun establish(): ParcelFileDescriptor? {
+    // With strict DNS, putting MagicDNS on a split VPN can strand Android's
+    // DoT validation on the tunnel. Leave both lists empty to inherit the
+    // underlying resolver. Never substitute DHCP or public DNS here.
+    if (
+        !inheritPrivateDns(
+            NetworkChangeCallback.namedPrivateDns.value,
+            com.tailscale.ipn.mdm.MDMSettings.isMDMConfigured,
+            com.tailscale.ipn.ui.notifier.Notifier.prefs.value?.activeExitNodeID != null,
+            defaultRoute,
+        )
+    ) {
+      servers.forEach { builder.addDnsServer(it) }
+      domains.forEach { builder.addSearchDomain(it) }
+    }
     return builder.establish()?.let { ParcelFileDescriptor(it) }
   }
 

@@ -23,25 +23,32 @@ internal data class NetworkCandidate<T>(
 )
 
 internal fun <T> pickPreferredNetwork(candidates: List<NetworkCandidate<T>>): T? {
-  fun pick(requireValidated: Boolean, requireDNS: Boolean): T? {
-    val matching = candidates.filter {
-      it.internet && it.notVpn && (!requireValidated || it.validated) && (!requireDNS || it.hasDns)
+  // Most significant preference first. Preserve registration order on ties.
+  var best = -1
+  var preferred: T? = null
+  for (candidate in candidates) {
+    if (!candidate.internet || !candidate.notVpn) continue
+    val priority =
+        (if (candidate.validated) 4 else 0) +
+            (if (candidate.hasDns) 2 else 0) +
+            (if (candidate.nonMetered) 1 else 0)
+    if (priority > best) {
+      best = priority
+      preferred = candidate.value
+      if (best == 7) break
     }
-
-    return matching.firstOrNull { it.nonMetered }?.value ?: matching.firstOrNull()?.value
   }
-
-  return pick(requireValidated = true, requireDNS = true)
-      ?: pick(requireValidated = true, requireDNS = false)
-      ?: pick(requireValidated = false, requireDNS = true)
-      ?: pick(requireValidated = false, requireDNS = false)
+  return preferred
 }
 
 object NetworkChangeCallback {
 
   private const val TAG = "NetworkChangeCallback"
 
-  private data class NetworkInfo(var caps: NetworkCapabilities, var linkProps: LinkProperties?)
+  private data class NetworkInfo(
+      var candidate: NetworkCandidate<Network>? = null,
+      var linkProps: LinkProperties? = null,
+  )
 
   private data class PublishedNetwork(
       val network: Network?,
@@ -49,6 +56,9 @@ object NetworkChangeCallback {
       val gateway: String,
       val dnsConfig: String,
   )
+
+  // Retain only the mode, never the provider hostname (it can contain an account ID).
+  internal val namedPrivateDns = kotlinx.coroutines.flow.MutableStateFlow(false)
 
   private val lock = ReentrantLock()
 
@@ -101,10 +111,7 @@ object NetworkChangeCallback {
 
             TSLog.d(TAG, "onAvailable: network $network")
 
-            lock.withLock {
-              activeNetworks[network] = NetworkInfo(NetworkCapabilities(), null)
-              recomputeDefaultNetworkLocked("onAvailable")
-            }
+            lock.withLock { activeNetworks.getOrPut(network) { NetworkInfo() } }
           }
 
           override fun onCapabilitiesChanged(
@@ -114,7 +121,25 @@ object NetworkChangeCallback {
             super.onCapabilitiesChanged(network, capabilities)
 
             lock.withLock {
-              activeNetworks[network]?.caps = capabilities
+              val info = activeNetworks[network] ?: return
+              val candidate =
+                  NetworkCandidate(
+                      value = network,
+                      internet =
+                          capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                      notVpn =
+                          capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                      validated =
+                          capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                      hasDns = info.linkProps?.dnsServers?.isNotEmpty() == true,
+                      nonMetered =
+                          capabilities.hasCapability(
+                              NetworkCapabilities.NET_CAPABILITY_NOT_METERED
+                          ),
+                  )
+              // Signal strength and bandwidth changes do not affect routing.
+              if (candidate == info.candidate) return
+              info.candidate = candidate
 
               if (recomputeDefaultNetworkLocked("onCapabilitiesChanged")) {
                 maybeUpdateDNSConfig("onCapabilitiesChanged", dns)
@@ -126,9 +151,15 @@ object NetworkChangeCallback {
             super.onLinkPropertiesChanged(network, linkProperties)
 
             lock.withLock {
-              activeNetworks[network]?.linkProps = linkProperties
-              recomputeDefaultNetworkLocked("onLinkPropertiesChanged")
-              maybeUpdateDNSConfig("onLinkPropertiesChanged", dns)
+              val info = activeNetworks[network] ?: return
+              info.linkProps = linkProperties
+              info.candidate = info.candidate?.copy(hasDns = linkProperties.dnsServers.isNotEmpty())
+              if (
+                  recomputeDefaultNetworkLocked("onLinkPropertiesChanged") ||
+                      network == cachedDefaultNetwork
+              ) {
+                maybeUpdateDNSConfig("onLinkPropertiesChanged", dns)
+              }
             }
           }
 
@@ -138,9 +169,13 @@ object NetworkChangeCallback {
             TSLog.d(TAG, "onLost: network $network")
 
             lock.withLock {
-              activeNetworks.remove(network)
-              recomputeDefaultNetworkLocked("onLost")
-              maybeUpdateDNSConfig("onLost", dns)
+              if (activeNetworks.remove(network) == null) return
+              if (
+                  recomputeDefaultNetworkLocked("onLost") ||
+                      network == lastPublishedNetwork?.network
+              ) {
+                maybeUpdateDNSConfig("onLost", dns)
+              }
             }
           }
         },
@@ -163,18 +198,7 @@ object NetworkChangeCallback {
   // https://developer.android.com/develop/connectivity/network-ops/reading-network-state,
   // newly available networks may be usable before Android has finished validating them.
   private fun pickDefaultNetwork(): Network? {
-    return pickPreferredNetwork(
-        activeNetworks.map { (network, info) ->
-          NetworkCandidate(
-              value = network,
-              internet = info.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
-              notVpn = info.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
-              validated = info.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-              hasDns = info.linkProps?.dnsServers?.isNotEmpty() == true,
-              nonMetered = info.caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
-          )
-        }
-    )
+    return pickPreferredNetwork(activeNetworks.values.mapNotNull { it.candidate })
   }
 
   // Update cached default network + log interface name. Return whether or not default network
@@ -189,13 +213,13 @@ object NetworkChangeCallback {
     cachedDefaultNetworkInfo = info
     cachedDefaultInterfaceName = info?.linkProps?.interfaceName
 
-    TSLog.d(
-        TAG,
-        "$why: cachedDefaultNetwork=$newNetwork iface=${cachedDefaultInterfaceName ?: "none"}",
-    )
-
     if (newNetwork != oldNetwork) {
+      TSLog.d(
+          TAG,
+          "$why: cachedDefaultNetwork=$newNetwork iface=${cachedDefaultInterfaceName ?: "none"}",
+      )
       underlyingNetworkListener?.invoke(newNetwork)
+      Everyday.networkChanged(newNetwork)
       return true
     }
 
@@ -229,6 +253,10 @@ object NetworkChangeCallback {
             }
             PublishedNetwork(null, "", "", "")
           } else {
+            // The DHCP list need not change when the user switches Private DNS modes.
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+              namedPrivateDns.value = !props.privateDnsServerName.isNullOrBlank()
+            }
             val sb = StringBuilder()
             for (ip in props.dnsServers) {
               sb.append(ip.hostAddress).append(" ")

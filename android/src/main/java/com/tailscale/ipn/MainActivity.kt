@@ -16,29 +16,30 @@ import android.content.res.Configuration.SCREENLAYOUT_SIZE_MASK
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.annotation.RequiresApi
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,13 +47,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.stringResource
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withResumed
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -60,6 +66,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.mdm.ShowHide
+import com.tailscale.ipn.ui.components.LocalPeerTransition
 import com.tailscale.ipn.ui.dataSource.DNSSettingsDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.ExitNodePickerDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.HealthDataSourceImpl
@@ -73,7 +80,9 @@ import com.tailscale.ipn.ui.dataSource.TailnetLockSetupDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.UserSwitcherDataSourceImpl
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.navigation.AboutRoute
+import com.tailscale.ipn.ui.navigation.AppearanceRoute
 import com.tailscale.ipn.ui.navigation.BugReportRoute
+import com.tailscale.ipn.ui.navigation.ControlsRoute
 import com.tailscale.ipn.ui.navigation.DNSSettingsRoute
 import com.tailscale.ipn.ui.navigation.ExitNodesRoute
 import com.tailscale.ipn.ui.navigation.HealthRoute
@@ -89,6 +98,7 @@ import com.tailscale.ipn.ui.navigation.MullvadRoute
 import com.tailscale.ipn.ui.navigation.NotificationsRoute
 import com.tailscale.ipn.ui.navigation.PeerDetailsRoute
 import com.tailscale.ipn.ui.navigation.PermissionsRoute
+import com.tailscale.ipn.ui.navigation.PlacesRoute
 import com.tailscale.ipn.ui.navigation.RunExitNodeRoute
 import com.tailscale.ipn.ui.navigation.SearchRoute
 import com.tailscale.ipn.ui.navigation.SettingsRoute
@@ -96,9 +106,12 @@ import com.tailscale.ipn.ui.navigation.SplitTunnelingRoute
 import com.tailscale.ipn.ui.navigation.SubnetRoutingRoute
 import com.tailscale.ipn.ui.navigation.TaildropDirRoute
 import com.tailscale.ipn.ui.navigation.TailnetLockRoute
+import com.tailscale.ipn.ui.navigation.TransferRoute
 import com.tailscale.ipn.ui.navigation.UserSwitcherRoute
 import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.theme.AppTheme
+import com.tailscale.ipn.ui.theme.configureWaymeshWindow
+import com.tailscale.ipn.ui.theme.motionAllowed
 import com.tailscale.ipn.ui.util.AndroidTVUtil
 import com.tailscale.ipn.ui.util.DeepLinkNavigator
 import com.tailscale.ipn.ui.util.set
@@ -134,6 +147,8 @@ import com.tailscale.ipn.ui.view.TailnetLockSetupView
 import com.tailscale.ipn.ui.view.UserSwitcherView
 import com.tailscale.ipn.ui.viewModel.AppViewModel
 import com.tailscale.ipn.ui.viewModel.CustomLoginNav
+import com.tailscale.ipn.ui.viewModel.DNSSettingsViewModel
+import com.tailscale.ipn.ui.viewModel.DNSSettingsViewModelFactory
 import com.tailscale.ipn.ui.viewModel.ExitNodePickerNav
 import com.tailscale.ipn.ui.viewModel.MainViewModel
 import com.tailscale.ipn.ui.viewModel.MainViewModelFactory
@@ -178,9 +193,47 @@ class MainActivity : ComponentActivity() {
     private var loginReturn: Job? = null
   }
 
-  private inline fun <reified T : Any> backTo(): () -> Unit = {
-    navController.popBackStack<T>(inclusive = false)
-    Unit
+  // Outgoing destinations can still receive taps while NavHost animates.
+  // Never push a duplicate page or let a second Back empty the root stack.
+  private fun openPage(route: Any) {
+    if (navController.currentBackStackEntry?.lifecycle?.currentState != Lifecycle.State.RESUMED)
+        return
+    navController.navigate(route) { launchSingleTop = true }
+  }
+
+  // Both screens observe the same resolver snapshot and in-flight request.
+  // Leaving Settings releases the model, including its subscriptions.
+  private fun dnsModel(owner: NavBackStackEntry): DNSSettingsViewModel =
+      ViewModelProvider(owner, DNSSettingsViewModelFactory(DNSSettingsDataSourceImpl()))[
+          DNSSettingsViewModel::class.java]
+
+  private fun popPage() {
+    if (
+        navController.currentBackStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED &&
+            navController.previousBackStackEntry != null
+    )
+        navController.popBackStack()
+  }
+
+  // Async actions may finish after a swipe has already removed their
+  // destination. An old callback must not pop a newer instance of that route.
+  private inline fun <reified T : Any> backTo(
+      source: NavBackStackEntry? = null,
+      inclusive: Boolean = false,
+  ): () -> Unit = {
+    val top = navController.currentBackStackEntry
+    if (source != null && top === source) {
+      // A browser handoff can temporarily pause the app. Wait for the
+      // originating entry, whose lifecycle cancels this on removal.
+      source.lifecycleScope.launch {
+        source.lifecycle.withResumed {
+          if (navController.currentBackStackEntry === source)
+              navController.popBackStack<T>(inclusive = inclusive)
+        }
+      }
+    } else if (source == null && top?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
+      navController.popBackStack<T>(inclusive = inclusive)
+    }
   }
 
   private fun Context.isLandscapeCapable(): Boolean {
@@ -193,7 +246,6 @@ class MainActivity : ComponentActivity() {
   // simply opening the URL.  This should be consumed once it has been handled.
   private val loginQRCode: StateFlow<String?> = MutableStateFlow(null)
 
-  @RequiresApi(Build.VERSION_CODES.TIRAMISU)
   @SuppressLint("SourceLockedOrientationActivity")
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -206,28 +258,30 @@ class MainActivity : ComponentActivity() {
     viewModel =
         ViewModelProvider(this, MainViewModelFactory(appViewModel)).get(MainViewModel::class.java)
 
-    val rm = getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-    MDMSettings.update(App.get(), rm)
-    if (
-        MDMSettings.onboardingFlow.flow.value.value == ShowHide.Hide ||
-            MDMSettings.authKey.flow.value.value != null
-    ) {
-      setIntroScreenViewed(true)
-    }
+    if (shouldSkipSetup()) setIntroScreenViewed(true)
     // (jonathan) TODO: Force the app to be portrait on small screens until we have
     // proper landscape layout support
     if (!isLandscapeCapable()) {
       requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
+    // Keep the already-filtered list ready for predictive Back while the
+    // activity is visible. A collector with no Compose reads won't recompose
+    // the whole NavHost on map updates. The VM clears the list on disconnect.
+    lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.homeDevices.collect {} }
+    }
     installSplashScreen()
-    enableEdgeToEdge()
+    configureWaymeshWindow()
     vpnPermissionLauncher =
         registerForActivityResult(VpnPermissionContract()) { granted ->
           if (granted) {
             TSLog.d("VpnPermission", "VPN permission granted")
             appViewModel.setVpnPrepared(true)
-            App.get().startVPN()
+            if (!useQRCodeLogin() && Notifier.state.value == Ipn.State.NeedsLogin) {
+              viewModel.startBrowserLogin()
+            } else App.get().startVPN()
           } else {
+            appViewModel.setVpnPrepared(false)
             if (isAnotherVpnActive(this)) {
               TSLog.d("VpnPermission", "Another VPN is likely active")
               showOtherVPNConflictDialog()
@@ -281,22 +335,12 @@ class MainActivity : ComponentActivity() {
                 }
               }
             } else {
-              TSLog.d(
-                  "MainActivity",
-                  "Write access not granted for $uri. Falling back to internal storage.",
-              )
-              // Don't save directory URI and fall back to internal storage.
+              ShareFileHelper.cancelDirectoryPicker()
             }
           } else {
-            TSLog.d(
-                "MainActivity",
-                "Taildrop directory not saved. Will fall back to internal storage.",
-            )
-            // Fall back to internal storage.
+            ShareFileHelper.cancelDirectoryPicker()
           }
         }
-
-    appViewModel.directoryPickerLauncher = directoryPickerLauncher
 
     setContent {
       var showDialog by remember { mutableStateOf(false) }
@@ -304,12 +348,12 @@ class MainActivity : ComponentActivity() {
 
       LaunchedEffect(Unit) { appViewModel.triggerDirectoryPicker.collect { showDialog = true } }
 
-      if (showDialog) {
-        AppTheme {
+      AppTheme {
+        if (showDialog) {
           AlertDialog(
               onDismissRequest = {
                 showDialog = false
-                appViewModel.directoryPickerLauncher?.launch(null)
+                ShareFileHelper.cancelDirectoryPicker()
               },
               title = {
                 Text(text = stringResource(id = R.string.taildrop_directory_picker_title))
@@ -319,7 +363,7 @@ class MainActivity : ComponentActivity() {
                 PrimaryActionButton(
                     onClick = {
                       showDialog = false
-                      appViewModel.directoryPickerLauncher?.launch(null)
+                      directoryPickerLauncher.launch(null)
                     }
                 ) {
                   Text(text = stringResource(id = R.string.taildrop_directory_picker_button))
@@ -327,190 +371,254 @@ class MainActivity : ComponentActivity() {
               },
           )
         }
-      }
 
-      navController = rememberNavController()
+        navController = rememberNavController()
 
-      val introNotYetViewed = remember { isIntroScreenViewedSet() }
+        var showIntro by remember { mutableStateOf(needsSetup()) }
+        val television = AndroidTVUtil.isAndroidTV()
 
-      LaunchedEffect(navController) {
-        val nav = DeepLinkNavigator(navController)
-        deepLinkNavigator = nav
-        pendingDeepLink?.let {
-          pendingDeepLink = null
-          when {
-            introNotYetViewed -> TSLog.d(TAG, "Deep link dropped, intro not viewed: $it")
-            !nav.handle(it) -> TSLog.d(TAG, "Deep link handler returned false for $it")
+        LaunchedEffect(navController) {
+          val nav = DeepLinkNavigator(navController)
+          deepLinkNavigator = nav
+          pendingDeepLink?.let {
+            pendingDeepLink = null
+            when {
+              showIntro -> TSLog.d(TAG, "Deep link dropped, intro not viewed: $it")
+              !nav.handle(it) -> TSLog.d(TAG, "Deep link handler returned false for $it")
+            }
           }
         }
-      }
 
-      AppTheme {
-        Surface(color = MaterialTheme.colorScheme.inverseSurface) { // Background for the letterbox
-          Surface(modifier = Modifier.universalFit()) { // Letterbox for AndroidTV
+        val frame =
+            if (AndroidTVUtil.isAndroidTV())
+                Modifier.background(MaterialTheme.colorScheme.inverseSurface).universalFit()
+            else Modifier
+        Surface(modifier = frame) {
+          val animations = motionAllowed()
+          // A draw-time request, not a fixed display mode. Avoid a rate vote
+          // for static content, reduced motion and power saving.
+          val cadence =
+              if (animations && android.os.Build.VERSION.SDK_INT >= 35)
+                  Modifier.preferredFrameRate(120f)
+              else Modifier
+          // Navigation 2.10.2 scales predictive exits down to 70%. Use the
+          // same full-size crossfade for a quick pop and a seekable gesture.
+          val pageIn =
+              remember(animations) { if (animations) fadeIn(tween(180)) else EnterTransition.None }
+          val pageOut =
+              remember(animations) { if (animations) fadeOut(tween(180)) else ExitTransition.None }
+          SharedTransitionLayout {
+            val shared = this
             NavHost(
+                modifier = cadence,
                 navController = navController,
                 startDestination = MainRoute,
-                enterTransition = {
-                  slideInHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      initialOffsetX = { it },
-                  ) + fadeIn(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
-                exitTransition = {
-                  slideOutHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      targetOffsetX = { -it },
-                  ) + fadeOut(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
-                popEnterTransition = {
-                  slideInHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      initialOffsetX = { -it },
-                  ) + fadeIn(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
-                popExitTransition = {
-                  slideOutHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      targetOffsetX = { it },
-                  ) + fadeOut(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
+                enterTransition = { pageIn },
+                exitTransition = { pageOut },
+                popEnterTransition = { pageIn },
+                popExitTransition = { pageOut },
+                predictivePopEnterTransition = { pageIn },
+                predictivePopExitTransition = { pageOut },
             ) {
               val mainViewNav =
                   MainViewNavigation(
-                      onNavigateToSettings = { navController.navigate(SettingsRoute) },
-                      onNavigateToPeerDetails = {
-                        navController.navigate(PeerDetailsRoute(it.StableID))
-                      },
-                      onNavigateToExitNodes = { navController.navigate(ExitNodesRoute) },
-                      onNavigateToHealth = { navController.navigate(HealthRoute) },
+                      onControls = { openPage(ControlsRoute) },
+                      onSetup =
+                          if (shouldSkipSetup()) null
+                          else
+                              ({
+                                getSharedPreferences("introScreen", MODE_PRIVATE).edit {
+                                  putBoolean("seen", false)
+                                  putBoolean("started", false)
+                                }
+                                showIntro = true
+                              }),
+                      onAccounts = { openPage(UserSwitcherRoute) },
+                      onNavigateToSettings = { openPage(SettingsRoute) },
+                      onNavigateToPeerDetails = { openPage(PeerDetailsRoute(it.StableID)) },
+                      onNavigateToExitNodes = { openPage(ExitNodesRoute) },
+                      onNavigateToHealth = { openPage(HealthRoute) },
                       onNavigateToSearch = {
                         viewModel.enableSearchAutoFocus()
-                        navController.navigate(SearchRoute)
+                        openPage(SearchRoute)
                       },
                   )
               val settingsNav =
                   SettingsNav(
-                      onNavigateToBugReport = { navController.navigate(BugReportRoute) },
-                      onNavigateToAbout = { navController.navigate(AboutRoute) },
-                      onNavigateToDNSSettings = { navController.navigate(DNSSettingsRoute) },
-                      onNavigateToSplitTunneling = { navController.navigate(SplitTunnelingRoute) },
-                      onNavigateToTailnetLock = { navController.navigate(TailnetLockRoute) },
-                      onNavigateToSubnetRouting = { navController.navigate(SubnetRoutingRoute) },
-                      onNavigateToMDMSettings = { navController.navigate(MDMSettingsRoute) },
-                      onNavigateToManagedBy = { navController.navigate(ManagedByRoute) },
-                      onNavigateToUserSwitcher = { navController.navigate(UserSwitcherRoute) },
-                      onNavigateToPermissions = { navController.navigate(PermissionsRoute) },
+                      controls = { openPage(ControlsRoute) },
+                      places = { openPage(PlacesRoute) },
+                      appearance = { openPage(AppearanceRoute) },
+                      notifications = { openPage(NotificationsRoute) },
+                      health = { openPage(HealthRoute) },
+                      transfer = { openPage(TransferRoute) },
+                      exits = { openPage(ExitNodesRoute) },
+                      onNavigateToBugReport = { openPage(BugReportRoute) },
+                      onNavigateToAbout = { openPage(AboutRoute) },
+                      onNavigateToDNSSettings = { openPage(DNSSettingsRoute) },
+                      onNavigateToSplitTunneling = { openPage(SplitTunnelingRoute) },
+                      onNavigateToTailnetLock = { openPage(TailnetLockRoute) },
+                      onNavigateToSubnetRouting = { openPage(SubnetRoutingRoute) },
+                      onNavigateToMDMSettings = { openPage(MDMSettingsRoute) },
+                      onNavigateToManagedBy = { openPage(ManagedByRoute) },
+                      onNavigateToUserSwitcher = { openPage(UserSwitcherRoute) },
+                      onNavigateToPermissions = { openPage(PermissionsRoute) },
                       onBackToSettings = backTo<SettingsRoute>(),
                       onNavigateBackHome = backTo<MainRoute>(),
                   )
-              val exitNodePickerNav =
+              fun exitNodePickerNav(entry: NavBackStackEntry) =
                   ExitNodePickerNav(
-                      onNavigateBackHome = {
-                        navController.popBackStack<MainRoute>(inclusive = false)
-                      },
-                      onNavigateBackToExitNodes = backTo<ExitNodesRoute>(),
-                      onNavigateToMullvad = { navController.navigate(MullvadRoute) },
-                      onNavigateToMullvadInfo = { navController.navigate(MullvadInfoRoute) },
-                      onNavigateBackToMullvad = backTo<MullvadRoute>(),
-                      onNavigateToMullvadCountry = {
-                        navController.navigate(MullvadCountryRoute(it))
-                      },
-                      onNavigateToRunAsExitNode = { navController.navigate(RunExitNodeRoute) },
+                      onNavigateBackHome = backTo<ExitNodesRoute>(entry, inclusive = true),
+                      onNavigateBackToExitNodes = backTo<ExitNodesRoute>(entry),
+                      onNavigateToMullvad = { openPage(MullvadRoute) },
+                      onNavigateToMullvadInfo = { openPage(MullvadInfoRoute) },
+                      onNavigateBackToMullvad = backTo<MullvadRoute>(entry),
+                      onNavigateToMullvadCountry = { openPage(MullvadCountryRoute(it)) },
+                      onNavigateToRunAsExitNode = { openPage(RunExitNodeRoute) },
                   )
-              val userSwitcherNav =
+              fun userSwitcherNav(entry: NavBackStackEntry) =
                   UserSwitcherNav(
-                      backToSettings = backTo<SettingsRoute>(),
-                      onNavigateHome = backTo<MainRoute>(),
-                      onNavigateCustomControl = {
-                        navController.navigate(LoginWithCustomControlRoute)
-                      },
-                      onNavigateToAuthKey = { navController.navigate(LoginWithAuthKeyRoute) },
+                      backToSettings = { popPage() },
+                      onNavigateHome = backTo<MainRoute>(entry),
+                      onNavigateCustomControl = { openPage(LoginWithCustomControlRoute) },
+                      onNavigateToAuthKey = { openPage(LoginWithAuthKeyRoute) },
                   )
-              val customLoginNav =
+              fun customLoginNav(entry: NavBackStackEntry) =
                   CustomLoginNav(
-                      onNavigateHome = backTo<MainRoute>(),
-                      backToSettings = backTo<UserSwitcherRoute>(),
+                      onNavigateHome = backTo<MainRoute>(entry),
+                      backToSettings = {
+                        if (navController.currentBackStackEntry === entry) popPage()
+                      },
                   )
 
-              composable<MainRoute>(enterTransition = { fadeIn(animationSpec = tween(150)) }) {
-                MainView(
-                    loginAtUrl = ::login,
-                    navigation = mainViewNav,
-                    viewModel = viewModel,
-                )
+              composable<MainRoute> {
+                val pageScope = this
+                androidx.compose.animation.Crossfade(
+                    targetState = showIntro && !television,
+                    animationSpec = tween(if (animations) 260 else 0),
+                    label = "Finish setup",
+                ) { showSetup ->
+                  if (showSetup) {
+                    com.tailscale.ipn.ui.view.SetupView(
+                        viewModel = viewModel,
+                        openAdmin = { login(it, admin = true) },
+                        useServer = { openPage(LoginWithCustomControlRoute) },
+                        useKey = { openPage(LoginWithAuthKeyRoute) },
+                        finish = {
+                          setIntroScreenViewed(true)
+                          showIntro = false
+                        },
+                    )
+                  } else
+                      CompositionLocalProvider(LocalPeerTransition provides (shared to pageScope)) {
+                        MainView(
+                            loginAtUrl = { login(it, admin = true) },
+                            navigation = mainViewNav,
+                            viewModel = viewModel,
+                        )
+                      }
+                }
               }
               composable<SearchRoute> {
                 val autoFocus = viewModel.autoFocusSearch
                 SearchView(
                     viewModel = viewModel,
                     navController = navController,
-                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateBack = { popPage() },
                     autoFocus = autoFocus,
                 )
               }
-              composable<SettingsRoute> {
+              composable<PlacesRoute> { com.tailscale.ipn.ui.view.PlacesView { popPage() } }
+              composable<AppearanceRoute> { com.tailscale.ipn.ui.view.AppearanceView { popPage() } }
+              composable<TransferRoute> {
+                com.tailscale.ipn.ui.view.TransferView(viewModel) { popPage() }
+              }
+              composable<SettingsRoute> { entry ->
                 val dataSource = remember { SettingsDataSourceImpl() }
                 SettingsView(
                     settingsNav = settingsNav,
+                    dnsModel = remember(entry) { dnsModel(entry) },
                     dataSource = dataSource,
                     mainViewModel = viewModel,
                     appViewModel = appViewModel,
                 )
               }
-              composable<ExitNodesRoute> {
+              composable<ExitNodesRoute> { entry ->
                 val dataSource = remember { ExitNodePickerDataSourceImpl() }
                 ExitNodePickerView(
-                    exitNodePickerNav = exitNodePickerNav,
+                    exitNodePickerNav = remember(entry) { exitNodePickerNav(entry) },
                     dataSource = dataSource,
+                )
+              }
+              composable<ControlsRoute> {
+                com.tailscale.ipn.ui.view.Controls(
+                    viewModel,
+                    { popPage() },
+                    { openPage(HealthRoute) },
+                    { openPage(ExitNodesRoute) },
                 )
               }
               composable<HealthRoute> {
                 val dataSource = remember { HealthDataSourceImpl() }
                 HealthView(
-                    backToSettings = backTo<MainRoute>(),
+                    vm = viewModel,
+                    home = { navController.popBackStack<MainRoute>(false) },
+                    exits = { openPage(ExitNodesRoute) },
+                    backToSettings = { popPage() },
                     dataSource = dataSource,
                 )
               }
-              composable<MullvadRoute> {
+              composable<MullvadRoute> { entry ->
                 val dataSource = remember { ExitNodePickerDataSourceImpl() }
                 MullvadExitNodePickerListView(
-                    exitNodePickerNav = exitNodePickerNav,
+                    exitNodePickerNav = remember(entry) { exitNodePickerNav(entry) },
                     dataSource = dataSource,
                 )
               }
-              composable<MullvadInfoRoute> { MullvadInfoView(exitNodePickerNav) }
+              composable<MullvadInfoRoute> { entry ->
+                MullvadInfoView(remember(entry) { exitNodePickerNav(entry) })
+              }
               composable<MullvadCountryRoute> { entry ->
                 val route = entry.toRoute<MullvadCountryRoute>()
                 val dataSource = remember { ExitNodePickerDataSourceImpl() }
                 MullvadExitNodePickerView(
                     countryCode = route.countryCode,
-                    exitNodePickerNav = exitNodePickerNav,
+                    exitNodePickerNav = remember(entry) { exitNodePickerNav(entry) },
                     dataSource = dataSource,
                 )
               }
-              composable<RunExitNodeRoute> {
+              composable<RunExitNodeRoute> { entry ->
                 val dataSource = remember { RunExitNodeDataSourceImpl() }
                 RunExitNodeView(
-                    exitNodePickerNav = exitNodePickerNav,
+                    exitNodePickerNav = remember(entry) { exitNodePickerNav(entry) },
                     dataSource = dataSource,
                 )
               }
               composable<PeerDetailsRoute> { entry ->
                 val route = entry.toRoute<PeerDetailsRoute>()
                 val dataSource = remember { PeerDetailsDataSourceImpl() }
-                PeerDetailsView(
-                    onNavigateBack = { navController.popBackStack() },
-                    nodeId = route.nodeId,
-                    dataSource = dataSource,
-                )
+                val currentUser by viewModel.loggedInUser.collectAsStateWithLifecycle()
+                CompositionLocalProvider(
+                    LocalPeerTransition provides (shared to this),
+                    com.tailscale.ipn.ui.view.LocalToolsOwner provides accountKey(currentUser),
+                ) {
+                  PeerDetailsView(
+                      onNavigateBack = { popPage() },
+                      nodeId = route.nodeId,
+                      dataSource = dataSource,
+                  )
+                }
               }
               composable<BugReportRoute> { BugReportView(backTo<SettingsRoute>()) }
-              composable<DNSSettingsRoute> {
-                val dataSource = remember { DNSSettingsDataSourceImpl() }
+              composable<DNSSettingsRoute> { entry ->
+                val dnsModel =
+                    remember(entry) { dnsModel(navController.getBackStackEntry<SettingsRoute>()) }
                 DNSSettingsView(
                     backToSettings = backTo<SettingsRoute>(),
-                    dataSource = dataSource,
+                    dnsSettingsViewModel = dnsModel,
+                    searchDevices = {
+                      viewModel.enableSearchAutoFocus()
+                      openPage(SearchRoute)
+                    },
                 )
               }
               composable<SplitTunnelingRoute> { SplitTunnelAppPickerView(backTo<SettingsRoute>()) }
@@ -531,20 +639,23 @@ class MainActivity : ComponentActivity() {
               composable<AboutRoute> { AboutView(backTo<SettingsRoute>()) }
               composable<MDMSettingsRoute> { MDMSettingsDebugView(backTo<SettingsRoute>()) }
               composable<ManagedByRoute> { ManagedByView(backTo<SettingsRoute>()) }
-              composable<UserSwitcherRoute> {
+              composable<UserSwitcherRoute> { entry ->
                 val dataSource = remember { UserSwitcherDataSourceImpl() }
                 val loginActions = remember { LoginActionsDataSourceImpl() }
-                UserSwitcherView(
-                    userSwitcherNav = userSwitcherNav,
-                    dataSource = dataSource,
-                    loginActions = loginActions,
-                )
+                com.tailscale.ipn.ui.util.LoadingIndicator.Wrap {
+                  UserSwitcherView(
+                      userSwitcherNav = remember(entry) { userSwitcherNav(entry) },
+                      dataSource = dataSource,
+                      loginActions = loginActions,
+                  )
+                }
               }
               composable<PermissionsRoute> {
                 PermissionsView(
                     backTo<SettingsRoute>(),
-                    { navController.navigate(TaildropDirRoute) },
-                    { navController.navigate(NotificationsRoute) },
+                    { openPage(TaildropDirRoute) },
+                    { openPage(NotificationsRoute) },
+                    permissionsViewModel,
                 )
               }
               composable<TaildropDirRoute> {
@@ -555,27 +666,27 @@ class MainActivity : ComponentActivity() {
                 )
               }
               composable<NotificationsRoute> {
-                NotificationsView(backTo<PermissionsRoute>(), ::openApplicationSettings)
+                NotificationsView(::popPage, ::openApplicationSettings)
               }
-              composable<IntroRoute>(exitTransition = { fadeOut(animationSpec = tween(150)) }) {
-                IntroView(backTo<MainRoute>())
-              }
-              composable<LoginWithAuthKeyRoute> {
+              composable<IntroRoute> { IntroView(backTo<MainRoute>()) }
+              composable<LoginWithAuthKeyRoute> { entry ->
                 val dataSource = remember { LoginActionsDataSourceImpl() }
                 LoginWithAuthKeyView(
-                    customLoginNav = customLoginNav,
+                    customLoginNav = remember(entry) { customLoginNav(entry) },
                     dataSource = dataSource,
                 )
               }
-              composable<LoginWithCustomControlRoute> {
+              composable<LoginWithCustomControlRoute> { entry ->
                 val dataSource = remember { LoginActionsDataSourceImpl() }
                 LoginWithCustomControlURLView(
-                    customLoginNav = customLoginNav,
+                    customLoginNav = remember(entry) { customLoginNav(entry) },
                     dataSource = dataSource,
                 )
               }
             }
-            if (isIntroScreenViewedSet()) {
+          }
+          LaunchedEffect(navController, showIntro) {
+            if (television && showIntro && needsSetup()) {
               navController.navigate(IntroRoute)
               setIntroScreenViewed(true)
             }
@@ -597,7 +708,7 @@ class MainActivity : ComponentActivity() {
     lifecycleScope.launch {
       if (useQRCodeLogin()) {
         // The QR view also reads this URL while the dialog is visible.
-        Notifier.browseToURL.collect { url -> url?.let(loginQRCode::set) }
+        Notifier.browseToURL.collect { url -> loginQRCode.set(url) }
       } else {
         lifecycle.collectBrowserLogins(Notifier.browseToURL) { url ->
           viewModel.browserLogin.finish()
@@ -605,8 +716,6 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
-    // Once we see a loginFinished event, clear the QR code which will dismiss the QR dialog.
-    lifecycleScope.launch { Notifier.loginFinished.collect { _ -> loginQRCode.set(null) } }
   }
 
   private fun showOtherVPNConflictDialog() {
@@ -652,13 +761,8 @@ class MainActivity : ComponentActivity() {
         TSLog.d("MainActivity", "onNewIntent: previousBackStackEntry = $previousEntry")
         if (previousEntry != null) {
           navController.popBackStack<MainRoute>(inclusive = false)
-        } else {
-          TSLog.e(
-              "MainActivity",
-              "onNewIntent: No previous back stack entry, navigating directly to 'main'",
-          )
-          navController.navigate(MainRoute) { popUpTo<MainRoute> { inclusive = true } }
         }
+        // Already at the root? Preserve the setup state and its in-flight animations.
       }
     }
     deepLinkUri(intent)?.let { uri ->
@@ -676,22 +780,44 @@ class MainActivity : ComponentActivity() {
   private fun deepLinkUri(intent: Intent?): Uri? {
     if (intent?.action != Intent.ACTION_VIEW) return null
     val uri = intent.data ?: return null
-    if (uri.scheme != "tailscale" || uri.host != "navigate") return null
+    if (uri.scheme != "waymesh" || uri.host != "navigate") return null
     return uri
   }
 
-  private fun login(urlString: String) {
+  private fun login(urlString: String, admin: Boolean = false) {
     loginReturn?.cancel()
+    loginReturn = null
     val url = urlString.toUri()
+    if (
+        !url.scheme.equals("https", true) && !url.scheme.equals("http", true) ||
+            url.host.isNullOrBlank()
+    ) {
+      viewModel.browserLogin.finish(com.tailscale.ipn.ui.viewModel.LoginStatus.Failed)
+      return
+    }
     try {
-      val customTabsIntent = CustomTabsIntent.Builder().build()
-      customTabsIntent.launchUrl(this, url)
+      // Tailscale completes through the engine, without an app redirect URI.
+      // Keep the browser's origin and session visible. Never inspect page contents.
+      val provider = CustomTabsClient.getPackageName(this, emptyList())
+      val tab =
+          CustomTabsIntent.Builder()
+              .setColorScheme(CustomTabsIntent.COLOR_SCHEME_SYSTEM)
+              .setColorSchemeParams(
+                  CustomTabsIntent.COLOR_SCHEME_LIGHT,
+                  CustomTabColorSchemeParams.Builder().setToolbarColor(0xfff6f7f4.toInt()).build(),
+              )
+              .setColorSchemeParams(
+                  CustomTabsIntent.COLOR_SCHEME_DARK,
+                  CustomTabColorSchemeParams.Builder().setToolbarColor(0xff202320.toInt()).build(),
+              )
+              .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+              .setShowTitle(false)
+              .build()
+      if (provider != null) tab.intent.setPackage(provider)
+      tab.launchUrl(this, url)
     } catch (e: Exception) {
-      // Fallback to a regular browser if CustomTabsIntent fails
-      try {
-        val fallbackIntent = Intent(Intent.ACTION_VIEW, url)
-        startActivity(fallbackIntent)
-      } catch (e: Exception) {
+      if (!com.tailscale.ipn.util.BrowserOpener.openInDefaultBrowser(this, url)) {
+        App.get().releaseLoginService()
         TSLog.e(TAG, "Login: failed to open browser: ${e.javaClass.simpleName}")
         AlertDialog.Builder(this)
             .setMessage(R.string.login_browser_unavailable)
@@ -701,11 +827,19 @@ class MainActivity : ComponentActivity() {
       }
     }
 
+    // An existing session can still be Running during reauthentication.
+    // Its current state is not evidence that the new sign-in succeeded.
+    if (Notifier.state.value == Ipn.State.Running) return
+
     // Survive activity recreation without retaining the old activity.
     val app = App.get()
     loginReturn =
         app.applicationScope.launch {
-          Notifier.state.first { it > Ipn.State.NeedsMachineAuth }
+          kotlinx.coroutines.withTimeoutOrNull(10 * 60_000L) {
+            Notifier.state.first {
+              it == Ipn.State.Running || (!admin && it == Ipn.State.NeedsMachineAuth)
+            }
+          } ?: return@launch
           val intent =
               Intent(app, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -723,13 +857,15 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
-    val restrictionsManager =
-        this.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-    lifecycleScope.launch(Dispatchers.IO) { MDMSettings.update(App.get(), restrictionsManager) }
-  }
-
-  override fun onStop() {
-    super.onStop()
+    // A user returning manually (including cancelling a browser tab) no
+    // longer needs a later state change to bring this activity to the front.
+    if (loginReturn != null) {
+      loginReturn?.cancel()
+      loginReturn = null
+      App.get().releaseLoginService()
+    }
+    // Consent can be revoked while this process is cached, even with no service running.
+    appViewModel.setVpnPrepared(android.net.VpnService.prepare(this) == null)
     val restrictionsManager =
         this.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
     lifecycleScope.launch(Dispatchers.IO) { MDMSettings.update(App.get(), restrictionsManager) }
@@ -744,15 +880,16 @@ class MainActivity : ComponentActivity() {
     startActivity(intent)
   }
 
-  private fun isIntroScreenViewedSet(): Boolean {
+  private fun shouldSkipSetup() =
+      MDMSettings.onboardingFlow.flow.value.value == ShowHide.Hide ||
+          MDMSettings.authKey.flow.value.value != null
+
+  private fun needsSetup(): Boolean {
     return !getSharedPreferences("introScreen", Context.MODE_PRIVATE).getBoolean("seen", false)
   }
 
   private fun setIntroScreenViewed(seen: Boolean) {
-    getSharedPreferences("introScreen", Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean("seen", seen)
-        .apply()
+    getSharedPreferences("introScreen", Context.MODE_PRIVATE).edit { putBoolean("seen", seen) }
   }
 }
 

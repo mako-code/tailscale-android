@@ -19,14 +19,21 @@ import com.tailscale.ipn.util.TSLog
  * hitting the Android 12+ restriction on starting a foreground service from the background, which
  * the broadcast path can trip when the app has been idle.
  */
-class AutomationActivity : Activity() {
+open class AutomationActivity : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
+    if (this !is LocalAutomationActivity && !ExternalAutomation.allowed(this)) {
+      finish()
+      return
+    }
+
     when (intent?.action) {
       IPNReceiver.INTENT_CONNECT_VPN -> connect()
-      IPNReceiver.INTENT_DISCONNECT_VPN -> UninitializedApp.get().stopVPN()
+      IPNReceiver.INTENT_DISCONNECT_VPN ->
+          if (!com.tailscale.ipn.mdm.MDMSettings.forceEnabled.flow.value.value)
+              UninitializedApp.get().stopVPN()
       else -> TSLog.w(TAG, "unknown action: ${intent?.action}")
     }
 

@@ -16,6 +16,7 @@ apt-get -y install \
 	libstdc++6 \
 	libz1 \
 	make \
+	python3 \
 	unzip \
 	zip \
 	\

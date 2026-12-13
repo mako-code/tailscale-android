@@ -13,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -23,14 +22,18 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.tailscale.ipn.App
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.Links
 import com.tailscale.ipn.ui.components.Header
+import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.theme.defaultTextColor
 import com.tailscale.ipn.ui.theme.link
 import com.tailscale.ipn.ui.util.AndroidTVUtil
+import com.tailscale.ipn.ui.util.AppVersion
 import com.tailscale.ipn.ui.util.ClipboardValueView
 import com.tailscale.ipn.ui.util.Lists
 import com.tailscale.ipn.ui.util.set
@@ -38,7 +41,7 @@ import com.tailscale.ipn.ui.viewModel.BugReportViewModel
 
 @Composable
 fun BugReportView(backToSettings: () -> Unit, model: BugReportViewModel = viewModel()) {
-  val bugReportID by model.bugReportID.collectAsState()
+  val bugReportID by model.bugReportID.collectAsStateWithLifecycle()
 
   Scaffold(
       topBar = {
@@ -56,13 +59,51 @@ fun BugReportView(backToSettings: () -> Unit, model: BugReportViewModel = viewMo
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
     ) {
-      Lists.MultilineDescription {
-        Text(text = contactText(), style = MaterialTheme.typography.bodyMedium)
+      val connected by App.get().getAppScopedViewModel().vpnActive.collectAsStateWithLifecycle()
+      val prefs by Notifier.prefs.collectAsStateWithLifecycle()
+      val loading by model.loading.collectAsStateWithLifecycle()
+      val failed by model.failed.collectAsStateWithLifecycle()
+      val isTv = AndroidTVUtil.isAndroidTV()
+      if (!isTv) com.tailscale.ipn.ui.components.NetworkHero(R.drawable.wm_pulse)
+      Panel(Modifier.padding(16.dp)) {
+        Text(
+            "Waymesh " + AppVersion.Short() + "  ·  Android " + android.os.Build.VERSION.RELEASE,
+            Modifier.padding(16.dp),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            stringResource(if (connected) R.string.connected else R.string.not_connected),
+            Modifier.padding(horizontal = 16.dp),
+        )
+        Text(
+            stringResource(R.string.wm_exit) +
+                " · " +
+                stringResource(
+                    if (prefs?.activeExitNodeID.isNullOrEmpty()) R.string.none else R.string.enabled
+                ),
+            Modifier.padding(16.dp),
+        )
+      }
+      OpenURLButton(stringResource(R.string.wm_project_help), Links.WAYMESH_PROJECT)
+      Lists.InfoItem(stringResource(R.string.wm_diagnostic_note))
+      when {
+        loading -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        bugReportID.isBlank() ->
+            androidx.compose.material3.Button(
+                modifier = Modifier.padding(16.dp).fillMaxWidth(),
+                onClick = model::retry,
+            ) {
+              Text(stringResource(if (failed) R.string.try_again else R.string.wm_generate))
+            }
+        else -> ClipboardValueView(bugReportID, title = stringResource(R.string.bug_report_id))
       }
 
-      ClipboardValueView(bugReportID, title = stringResource(R.string.bug_report_id))
-
-      Lists.InfoItem(stringResource(id = R.string.bug_report_id_desc))
+      if (bugReportID.isNotBlank()) {
+        Lists.InfoItem(stringResource(id = R.string.bug_report_id_desc))
+        Lists.MultilineDescription {
+          Text(text = contactText(), style = MaterialTheme.typography.bodyMedium)
+        }
+      }
     }
   }
 }
@@ -91,12 +132,4 @@ fun contactText(): AnnotatedString {
     }
   }
   return annotatedString
-}
-
-@Preview
-@Composable
-fun BugReportPreview() {
-  val vm = BugReportViewModel()
-  vm.bugReportID.set("12345678ABCDEF-12345678ABCDEF")
-  BugReportView({}, vm)
 }

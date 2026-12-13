@@ -84,10 +84,14 @@ class Client(
     get(Endpoint.STATUS, responseHandler = responseHandler)
   }
 
+  internal fun loginStatus(responseHandler: StatusResponseHandler) {
+    get(Endpoint.STATUS + "?peers=false", responseHandler = responseHandler)
+  }
+
   fun ping(peer: Tailcfg.Node, responseHandler: PingResultHandler) {
     val ip = (peer.primaryIPv4Address ?: peer.primaryIPv6Address).orEmpty()
     if (ip.isEmpty()) {
-      responseHandler(Result.failure(Exception("No IP address for peer $peer")))
+      responseHandler(Result.failure(Exception("No IP address for peer")))
       return
     }
 
@@ -173,19 +177,17 @@ class Client(
     val parts = mutableListOf(manifestPart)
 
     try {
-      parts.addAll(
-          files.map { file ->
-            val stream =
-                context.contentResolver.openInputStream(file.uri)
-                    ?: throw Exception("Error opening file stream")
+      files.forEach { file ->
+        val stream =
+            context.contentResolver.openInputStream(file.uri)
+                ?: throw Exception("Error opening file stream")
 
-            val part = FilePart()
-            part.filename = file.Name
-            part.contentLength = file.DeclaredSize
-            part.body = InputStreamAdapter(stream)
-            part
-          },
-      )
+        val part = FilePart()
+        part.filename = file.Name
+        part.contentLength = file.DeclaredSize
+        part.body = InputStreamAdapter(stream)
+        parts.add(part)
+      }
     } catch (e: Exception) {
       parts.forEach { it.body.close() }
       TSLog.e(TAG, "Error creating file upload body: $e")
@@ -339,7 +341,6 @@ private class Request<T>(
     scope.launch(Dispatchers.IO) {
       try {
         val app = appProvider()
-        TSLog.d(TAG, "Executing request:${method}:${fullPath} on app $app")
         val resp =
             if (parts != null)
                 app.callLocalAPIMultipart(
@@ -391,7 +392,7 @@ private class Request<T>(
         // The response handler will invoked internally by the request parser
         scope.launch { responseHandler(response) }
       } catch (e: Exception) {
-        TSLog.e(TAG, "Error executing request:${method}:${fullPath}: $e")
+        TSLog.e(TAG, "Local API $method failed: ${e.javaClass.simpleName}")
         scope.launch { responseHandler(Result.failure(e)) }
       }
     }

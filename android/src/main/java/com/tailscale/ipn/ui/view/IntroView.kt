@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,39 +25,51 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.tailscale.ipn.R
+import com.tailscale.ipn.ui.components.liftIn
+import com.tailscale.ipn.ui.components.sceneClock
 import com.tailscale.ipn.ui.theme.AppTheme
 
 @Composable
 fun IntroView(onContinue: () -> Unit) {
-  Column(
-      modifier = Modifier.fillMaxHeight().fillMaxWidth().verticalScroll(rememberScrollState()),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.Center,
-  ) {
-    TailscaleLogoView(modifier = Modifier.width(60.dp).height(60.dp))
-    Spacer(modifier = Modifier.height(40.dp))
-    Text(
-        modifier = Modifier.padding(start = 40.dp, end = 40.dp, bottom = 40.dp),
-        text = stringResource(R.string.welcome1),
-        style = MaterialTheme.typography.bodyLarge,
-        textAlign = TextAlign.Center,
-    )
-
-    Button(onClick = onContinue) {
-      Text(
-          text = stringResource(id = R.string.getStarted),
-          fontSize = MaterialTheme.typography.titleMedium.fontSize,
-      )
-    }
-    Spacer(modifier = Modifier.height(40.dp))
-
-    Box(
-        modifier = Modifier.fillMaxHeight().padding(start = 20.dp, end = 20.dp, bottom = 40.dp),
-        contentAlignment = Alignment.BottomCenter,
+  val scene = sceneClock(980)
+  Surface(color = MaterialTheme.colorScheme.background) {
+    Column(
+        Modifier.fillMaxHeight()
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 52.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
+      Box(Modifier.fillMaxWidth().liftIn(scene, 0f, -14)) {
+        com.tailscale.ipn.ui.components.WaymeshWordmark()
+      }
+      Spacer(Modifier.height(32.dp))
+      com.tailscale.ipn.ui.components.DeviceGlobe(Modifier.width(360.dp))
+      Spacer(Modifier.height(22.dp))
       Text(
-          text = stringResource(R.string.welcome2),
-          style = MaterialTheme.typography.bodyMedium,
+          stringResource(R.string.wm_header),
+          modifier = Modifier.liftIn(scene, .14f),
+          style = MaterialTheme.typography.headlineLarge,
+          textAlign = TextAlign.Center,
+      )
+      Spacer(Modifier.height(12.dp))
+      Text(
+          stringResource(R.string.wm_intro),
+          modifier = Modifier.liftIn(scene, .21f),
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          textAlign = TextAlign.Center,
+      )
+      Spacer(Modifier.height(36.dp))
+      Box(Modifier.liftIn(scene, .28f)) {
+        PrimaryActionButton(onClick = onContinue) { Text(stringResource(R.string.getStarted)) }
+      }
+      Spacer(Modifier.height(16.dp))
+      Text(
+          stringResource(R.string.wm_onboarding),
+          modifier = Modifier.liftIn(scene, .34f),
+          style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           textAlign = TextAlign.Center,
       )

@@ -54,6 +54,7 @@ fun RunExitNodeView(
   val runExitNodeViewModel: RunExitNodeViewModel = viewModel(factory = factory)
   val isRunningExitNode by runExitNodeViewModel.isRunningExitNode.collectAsStateWithLifecycle()
   val actionScope = rememberCoroutineScope()
+  val reportFailure = rememberWriteFailure()
 
   RunExitNodeScreen(
       state =
@@ -62,9 +63,12 @@ fun RunExitNodeView(
               toggleExitNode = {
                 val shouldRun = !isRunningExitNode
                 actionScope.launch {
-                  LoadingIndicator.start()
+                  if (!LoadingIndicator.tryStart()) return@launch
                   try {
-                    runExitNodeViewModel.setRunningExitNode(isOn = shouldRun)
+                    if (runExitNodeViewModel.setRunningExitNode(isOn = shouldRun).isFailure) {
+                      reportFailure()
+                      return@launch
+                    }
                   } finally {
                     LoadingIndicator.stop()
                   }
@@ -146,7 +150,16 @@ private fun RunExitNodeScreen(
                   .fillMaxHeight()
                   .verticalScroll(rememberScrollState()),
       ) {
-        RunExitNodeGraphic()
+        if (isTv) RunExitNodeGraphic()
+        else
+            com.tailscale.ipn.ui.components.RouteDiagram(
+                listOf(
+                    R.drawable.wm_laptop to stringResource(R.string.wm_devices),
+                    R.drawable.wm_phone to stringResource(R.string.wm_this_device),
+                    R.drawable.globe to stringResource(R.string.wm_internet),
+                ),
+                active = state.isRunningExitNode,
+            )
 
         if (state.isRunningExitNode) {
           Text(

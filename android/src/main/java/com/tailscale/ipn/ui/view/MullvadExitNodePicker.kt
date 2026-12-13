@@ -51,6 +51,7 @@ fun MullvadExitNodePickerView(
   val isRunningExitNode by exitNodePickerViewModel.isRunningExitNode.collectAsStateWithLifecycle()
   val forcedExitNodeId by MDMSettings.exitNodeID.flow.collectAsStateWithLifecycle()
   val actionScope = rememberCoroutineScope()
+  val reportFailure = rememberWriteFailure()
 
   mullvadExitNodes[countryCode]?.toList()?.let { nodes ->
     LoadingIndicator.Wrap {
@@ -59,16 +60,19 @@ fun MullvadExitNodePickerView(
               MullvadExitNodePickerUIState(
                   countryCode = countryCode,
                   first = nodes.first(),
-                  best = bestAvailableByCountry[countryCode]!!,
+                  best = bestAvailableByCountry[countryCode] ?: nodes.first(),
                   nodes = nodes,
                   forcedExitNodeId = forcedExitNodeId.value,
                   isRunningExitNode = isRunningExitNode,
               ),
           setExitNode = { node ->
             actionScope.launch {
-              LoadingIndicator.start()
+              if (!LoadingIndicator.tryStart()) return@launch
               try {
-                exitNodePickerViewModel.setExitNode(node)
+                if (exitNodePickerViewModel.setExitNode(node).isFailure) {
+                  reportFailure()
+                  return@launch
+                }
               } finally {
                 LoadingIndicator.stop()
               }

@@ -1,0 +1,348 @@
+// Copyright (c) Waymesh contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+package com.tailscale.ipn.ui.view
+
+import android.content.Intent
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tailscale.ipn.*
+import com.tailscale.ipn.R
+import com.tailscale.ipn.mdm.MDMSettings
+import com.tailscale.ipn.ui.model.Tailcfg
+import com.tailscale.ipn.ui.notifier.Notifier
+import com.tailscale.ipn.ui.viewModel.MainViewModel
+import kotlinx.coroutines.launch
+
+internal val LocalToolsOwner = compositionLocalOf<String?> { null }
+
+@Composable
+internal fun DeviceBookmarks(node: Tailcfg.Node) {
+  val owner = LocalToolsOwner.current ?: return
+  val id = node.StableID.takeIf { it.isNotBlank() } ?: return
+  val entries = toolConfig(owner).links[id].orEmpty()
+  val context = LocalContext.current
+  val failure = rememberWriteFailure()
+  val scope = rememberCoroutineScope()
+  var adding by remember(owner, id) { mutableStateOf(false) }
+  fun save(change: (List<Bookmark>) -> List<Bookmark>) {
+    scope.launch {
+      if (activeAccount() != owner) {
+        failure()
+        return@launch
+      }
+      Everyday.edit(owner) {
+        val next = change(it.links[id].orEmpty()).take(10)
+        it.copy(links = if (next.isEmpty()) it.links - id else it.links + (id to next))
+      }
+    }
+  }
+  Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+    entries.forEach { link ->
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f)
+                .clickable {
+                  scope.launch {
+                    if (activeAccount() == owner && validBookmark(link.url)) {
+                      runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, link.url.toUri())
+                                .addCategory(Intent.CATEGORY_BROWSABLE)
+                        )
+                      }
+                          .onFailure { failure() }
+                    }
+                  }
+                }
+                .padding(vertical = 10.dp)
+        ) {
+          Text(link.name, color = MaterialTheme.colorScheme.primary)
+          Text(link.url, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+        }
+        TextButton(onClick = { save { it - link } }) { Text(stringResource(R.string.tools_remove)) }
+      }
+    }
+    if (entries.size < 10)
+        TextButton(onClick = { adding = true }) { Text(stringResource(R.string.tools_add_link)) }
+  }
+  if (adding) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("https://" + node.nameWithoutTrailingDot) }
+    AlertDialog(
+        onDismissRequest = { adding = false },
+        title = { Text(stringResource(R.string.tools_add_link)) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                name,
+                { name = it.take(48) },
+                singleLine = true,
+                label = { Text(stringResource(R.string.tools_name)) },
+            )
+            OutlinedTextField(
+                url,
+                { url = it.take(2048) },
+                singleLine = true,
+                label = { Text(stringResource(R.string.tools_url)) },
+            )
+            Hint(stringResource(R.string.tools_link_hint))
+          }
+        },
+        confirmButton = {
+          TextButton(
+              enabled = name.isNotBlank() && validBookmark(url.trim()),
+              onClick = {
+                save { links ->
+                  links.filterNot { it.url == url.trim() } + Bookmark(name.trim(), url.trim())
+                }
+                adding = false
+              },
+          ) {
+            Text(stringResource(R.string.save))
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { adding = false }) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+  }
+}
+
+@Composable
+internal fun FavoriteExits(vm: MainViewModel) {
+  val profile by vm.loggedInUser.collectAsStateWithLifecycle()
+  val owner = accountKey(profile) ?: return
+  if (MDMSettings.isMDMConfigured) return
+  val ids = toolConfig(owner).exits
+  if (ids.isEmpty()) return
+  val net by Notifier.netmap.collectAsStateWithLifecycle()
+  val prefs by Notifier.prefs.collectAsStateWithLifecycle()
+  val busy by RoutingProfiles.busy.collectAsStateWithLifecycle()
+  val result by RoutingProfiles.result.collectAsStateWithLifecycle()
+  Row(
+      Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    net?.Peers.orEmpty()
+        .filter { it.StableID in ids && it.isExitNode }
+        .forEach { node ->
+          val selected = prefs?.activeExitNodeID == node.StableID
+          FilterChip(
+              selected,
+              { RoutingProfiles.apply(owner, exit = if (selected) "" else node.StableID) },
+              label = { Text(node.exitNodeName) },
+              enabled = !busy && (selected || node.Online == true),
+          )
+        }
+  }
+  result
+      ?.takeIf { it == R.string.tools_route_failed || it == R.string.tools_review }
+      ?.let { Hint(stringResource(it)) }
+}
+
+@Composable
+internal fun ProfilePanel(owner: String, exits: () -> Unit) {
+  val config = toolConfig(owner)
+  val net by Notifier.netmap.collectAsStateWithLifecycle()
+  val prefs by Notifier.prefs.collectAsStateWithLifecycle()
+  val busy by RoutingProfiles.busy.collectAsStateWithLifecycle()
+  val result by RoutingProfiles.result.collectAsStateWithLifecycle()
+  val nodes =
+      remember(net) {
+        net?.Peers.orEmpty()
+            .filter { it.isExitNode && it.StableID.isNotBlank() }
+            .distinctBy { it.StableID }
+            .sortedBy { it.exitNodeName }
+      }
+  var saving by remember { mutableStateOf(false) }
+  var choosing by remember { mutableStateOf(false) }
+  var choice by remember { mutableStateOf<RoutePreset?>(null) }
+  SectionLabel(R.string.tools_exits)
+  Panel {
+    WaymeshLink(
+        R.drawable.globe,
+        R.string.wm_exit,
+        exits,
+        if (prefs?.activeExitNodeID == null) stringResource(R.string.none)
+        else
+            nodes.firstOrNull { it.StableID == prefs?.activeExitNodeID }?.exitNodeName
+                ?: stringResource(R.string.wm_unavailable),
+    )
+    TextButton(onClick = { choosing = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
+      Text(stringResource(R.string.tools_manage_exits, config.exits.size))
+    }
+  }
+  if (choosing)
+      AlertDialog(
+          onDismissRequest = { choosing = false },
+          title = { Text(stringResource(R.string.tools_exits)) },
+          text = { LazyExitOptions(nodes, config, owner) },
+          confirmButton = {
+            TextButton(onClick = { choosing = false }) { Text(stringResource(R.string.tools_done)) }
+          },
+      )
+  SectionLabel(R.string.tools_profiles)
+  Panel {
+    Hint(stringResource(R.string.tools_profile_hint))
+    config.profiles.forEach { p ->
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f)
+                .clickable(enabled = !busy) { choice = p }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+          Text(p.name, style = MaterialTheme.typography.bodyMedium)
+          val exit =
+              if (p.exit.isEmpty()) stringResource(R.string.none)
+              else
+                  nodes.firstOrNull { it.StableID == p.exit }?.exitNodeName
+                      ?: stringResource(R.string.wm_unavailable)
+          Text(
+              stringResource(
+                  R.string.tools_profile_summary,
+                  exit,
+                  stringResource(if (p.dns) R.string.on else R.string.off),
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        TextButton(
+            onClick = { Everyday.edit(owner) { it.copy(profiles = it.profiles - p) } },
+            enabled = !busy,
+        ) {
+          Text(stringResource(R.string.tools_remove))
+        }
+      }
+    }
+    if (config.profiles.size < 12)
+        TextButton(
+            onClick = { saving = true },
+            enabled = !busy && prefs != null,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) {
+          Text(stringResource(R.string.tools_save_profile))
+        }
+    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    result?.let { Hint(stringResource(it)) }
+  }
+  if (saving) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { saving = false },
+        title = { Text(stringResource(R.string.tools_save_profile)) },
+        text = {
+          OutlinedTextField(
+              name,
+              { name = it.take(48) },
+              singleLine = true,
+              label = { Text(stringResource(R.string.tools_name)) },
+          )
+        },
+        confirmButton = {
+          TextButton(
+              enabled =
+                  name.isNotBlank() &&
+                      config.profiles.none { it.name == name.trim() } &&
+                      prefs != null,
+              onClick = {
+                prefs?.let { p ->
+                  Everyday.edit(owner) {
+                    it.copy(profiles = it.profiles + currentRoute(name.trim(), p))
+                  }
+                }
+                saving = false
+              },
+          ) {
+            Text(stringResource(R.string.save))
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { saving = false }) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+  }
+  choice?.let { p ->
+    val node = nodes.firstOrNull { it.StableID == p.exit }
+    AlertDialog(
+        onDismissRequest = { choice = null },
+        title = { Text(p.name) },
+        text = {
+          Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(
+                stringResource(
+                    R.string.tools_preview,
+                    if (p.exit.isEmpty()) stringResource(R.string.none)
+                    else node?.exitNodeName ?: stringResource(R.string.wm_unavailable),
+                    stringResource(if (p.dns) R.string.on else R.string.off),
+                    stringResource(
+                        if (p.include) R.string.tools_include else R.string.tools_exclude
+                    ),
+                    p.packages.size,
+                )
+            )
+            p.packages.sorted().forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Hint(stringResource(R.string.tools_global))
+          }
+        },
+        confirmButton = {
+          TextButton(
+              enabled = !busy && (p.exit.isEmpty() || node?.Online == true),
+              onClick = {
+                RoutingProfiles.apply(owner, p)
+                choice = null
+              },
+          ) {
+            Text(stringResource(R.string.tools_apply))
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { choice = null }) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+  }
+}
+
+@Composable
+private fun LazyExitOptions(nodes: List<Tailcfg.Node>, config: ToolsConfig, owner: String) {
+  androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 340.dp)) {
+    if (nodes.isEmpty()) item { Hint(stringResource(R.string.tools_no_exits)) }
+    items(nodes.size) { index ->
+      val node = nodes[index]
+      val id = node.StableID
+      val checked = id in config.exits
+      Row(
+          Modifier.fillMaxWidth()
+              .clickable {
+                Everyday.edit(owner) {
+                  it.copy(exits = if (checked) it.exits - id else it.exits + id)
+                }
+              }
+              .heightIn(min = 48.dp)
+              .padding(vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Checkbox(checked, null)
+        Text(node.exitNodeName, Modifier.padding(start = 10.dp))
+      }
+    }
+    item {
+      TextButton(
+          enabled = config.exits.isNotEmpty(),
+          onClick = { Everyday.edit(owner) { it.copy(exits = emptySet()) } },
+      ) {
+        Text(stringResource(R.string.tools_clear_exits))
+      }
+    }
+  }
+}

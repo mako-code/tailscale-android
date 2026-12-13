@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.util.zip.ZipFile
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -16,15 +17,37 @@ repositories {
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
 
 android {
-  ndkVersion = "23.1.7779620"
+  ndkVersion = providers.gradleProperty("androidNdkVersion").get()
   compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
+  compileSdkMinor =
+      providers.gradleProperty("androidCompileSdkPackage").get().substringAfterLast(".").toInt()
 
   defaultConfig {
+    applicationId = "app.waymesh.android"
     minSdk = 26
     targetSdk = providers.gradleProperty("androidApiLevel").get().toInt()
 
     versionCode = computeVersionCode()
-    versionName = getVersionProperty("VERSION_LONG")
+    versionName = providers.gradleProperty("waymeshVersionName").get()
+    buildConfigField("String", "ENGINE_VERSION", "\"${getVersionProperty("VERSION_SHORT")}\"")
+
+    // A transitive dependency ships for every ABI. A local single-ABI engine must
+    // never make the APK look installable on devices without the VPN library.
+    val engine = file("libs/libtailscale.aar")
+    if (engine.isFile) {
+      val abis =
+          ZipFile(engine).use { archive ->
+            archive
+                .entries()
+                .asSequence()
+                .mapNotNull {
+                  Regex("jni/([^/]+)/libgojni[.]so").matchEntire(it.name)?.groupValues?.get(1)
+                }
+                .toSet()
+          }
+      require(abis.isNotEmpty()) { "No VPN engine in $engine" }
+      ndk { abiFilters.addAll(abis) }
+    }
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     buildConfigField(
@@ -67,6 +90,7 @@ android {
 
 dependencies {
   // Android dependencies.
+  implementation(libs.play.services.location)
   implementation(libs.androidx.fragment)
   implementation(libs.androidx.core)
   implementation(libs.androidx.coreKtx)
@@ -103,8 +127,6 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.coil.network.okhttp)
   implementation(libs.zxing.core)
-  implementation(libs.vico.compose)
-  implementation(libs.vico.composeM3)
 
   // Tailscale dependencies.
   implementation(files("libs/libtailscale.aar"))
@@ -145,7 +167,11 @@ fun getVersionProperty(key: String): String {
 fun computeVersionCode(): Int {
   val baseProperty = project.findProperty("VERSION_CODE_BASE")
 
-  val base = baseProperty?.toString()?.toLong() ?: ((System.currentTimeMillis() / 60_000L) * 10L)
+  val base =
+      (baseProperty?.toString() ?: providers.gradleProperty("waymeshVersionCode").get()).toLong()
+  require(base in 300000000L..2099999999L && base % 10 == 0L) {
+    "Use increasing Waymesh version codes in multiples of ten"
+  }
 
   val platform = if (isTV()) 1 else 0
   return (base + platform).toInt()

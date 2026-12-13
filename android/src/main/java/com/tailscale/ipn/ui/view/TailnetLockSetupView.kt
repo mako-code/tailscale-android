@@ -133,43 +133,50 @@ private fun TailnetLockSetupScreen(
   ) { innerPadding ->
     LoadingIndicator.Wrap {
       LazyColumn(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
-        item { ExplainerView() }
+        if (!isTv) item("art") { com.tailscale.ipn.ui.components.NetworkHero(R.drawable.wm_shield) }
+        item { SettingsGroup { ExplainerView() } }
 
         items(state.statusItems) { statusItem ->
-          val interactionSource = remember { MutableInteractionSource() }
-          ListItem(
-              modifier =
-                  Modifier.focusable(interactionSource = interactionSource).clickable(
-                      interactionSource = interactionSource,
-                      indication = LocalIndication.current,
-                  ) {},
-              leadingContent = {
-                Icon(
-                    painter = painterResource(id = statusItem.icon),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              },
-              headlineContent = { Text(stringResource(statusItem.title)) },
-          )
+          SettingsGroup(spaced = true) {
+            val interactionSource = remember { MutableInteractionSource() }
+            ListItem(
+                modifier =
+                    Modifier.focusable(interactionSource = interactionSource).clickable(
+                        interactionSource = interactionSource,
+                        indication = LocalIndication.current,
+                    ) {},
+                leadingContent = {
+                  Icon(
+                      painter = painterResource(id = statusItem.icon),
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                },
+                headlineContent = { Text(stringResource(statusItem.title)) },
+            )
+          }
         }
 
         item {
           // Node key section
           Lists.SectionDivider()
-          ClipboardValueView(
-              value = state.nodeKey,
-              title = stringResource(R.string.node_key),
-              subtitle = stringResource(R.string.node_key_explainer),
-          )
+          SettingsGroup() {
+            ClipboardValueView(
+                value = state.nodeKey,
+                title = stringResource(R.string.node_key),
+                subtitle = stringResource(R.string.node_key_explainer),
+            )
+          }
 
           // Tailnet lock key section
           Lists.SectionDivider()
-          ClipboardValueView(
-              value = state.tailnetLockTlPubKey,
-              title = stringResource(R.string.tailnet_lock_key),
-              subtitle = stringResource(R.string.tailnet_lock_key_explainer),
-          )
+          SettingsGroup() {
+            ClipboardValueView(
+                value = state.tailnetLockTlPubKey,
+                title = stringResource(R.string.tailnet_lock_key),
+                subtitle = stringResource(R.string.tailnet_lock_key_explainer),
+            )
+          }
         }
       }
     }

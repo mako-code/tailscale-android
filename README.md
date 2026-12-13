@@ -1,211 +1,70 @@
-# Tailscale Android · Community fork
+![Waymesh — Your devices, one network. A dotted globe connects four points.](docs/images/waymesh.png)
 
-This is an unofficial fork of [tailscale/tailscale-android](https://github.com/tailscale/tailscale-android).
-The first changes focus on getting from **Log in** to the browser reliably.
+# Waymesh for Android
 
-- If Android backgrounds the app before the login link arrives, returning to the app opens it once.
-- The main login button shows progress and ignores extra taps while waiting for the link.
-- A failed request or a 30-second wait offers a retry. If Android cannot open a browser, the app explains what to check.
+Waymesh is an independent Android client for [Tailscale](https://tailscale.com/). Find a computer on your private network, check how it connects and send it a file from your phone.
 
-**Build status**  This fork is for development. It still uses the upstream application ID.
-A locally signed debug APK cannot be installed alongside the official app.
-Use a test emulator to avoid disturbing an existing VPN configuration.
-The store and download links below point to upstream builds.
+**Development preview** · Android 8+ · [Build](docs/building.md) · [Test results](docs/verification.md) · [Roadmap](ROADMAP.md) · [Press kit](docs/brand/README.md)
 
-## Login regression checks
+<p align="center">
+  <img src="metadata/en-US/images/phoneScreenshots/1.png" width="31%" alt="Light home screen with four devices, connection status and exit node">
+  <img src="metadata/en-US/images/phoneScreenshots/2.png" width="31%" alt="Dark home screen with home-nas pinned and highlighted on the globe">
+  <img src="metadata/en-US/images/phoneScreenshots/4.png" width="31%" alt="Ping history for office-pc with ten replies and a direct connection">
+</p>
 
-Run `make tailscale-debug GOMOBILE_TARGET=android/arm64` for an ARM64 emulator.
-This runs the Android unit tests and builds `tailscale-debug.apk`.
+## Everyday use
 
-1. With a browser installed, complete onboarding and tap **Log in**. Confirm that the sign-in page opens.
-2. Go back without signing in. The browser should stay closed until the next tap.
-3. Tap **Log in** and immediately press Home. Allow time for the link to arrive, then return to the app. The sign-in page should open once.
-4. Repeat with a slow connection. While waiting, extra taps should leave the request alone. After 30 seconds without a link, **Try again** should be available.
+- **Find a device.** Search right above the device list by name, owner, IP or full DNS name. Use the sliders to sort by name or put online devices first. Choose **Online only** to hide offline devices. **Default** restores your pinned order. Tap the copy icon for an address or open a device to ping it or send a file with Taildrop.
+- **See where traffic goes.** Check VPN status and the selected exit node together. Review DNS, subnet routes and which apps use the VPN.
+- **Check a connection.** Ping a device to see latency and the path each reply took. Stop early or run it again. Under **Settings → Network health**, review a short summary before copying it. The summary leaves out names, addresses, warning text and logs.
+- **Make it yours.** Follow the system theme or choose light or dark. In **Settings → Appearance**, pick Iris, Lagoon or Coral from Material 3 Expressive, or try Alpine, Dune and Solstice. Solstice adds optional snowfall around the globe. Android 12 and newer can also follow your device colors. Motion adapts to your display, pauses in Battery Saver and settles after a few seconds. Turn it off under **Settings → Appearance**. See the [120 Hz test results](docs/verification.md#signed-in-motion-on-pixel-7-pro).
 
-## Upstream documentation
+Drag sideways on the globe to spin it, then move up or down to tilt it. Double-tap the dotted surface to reset the view. A vertical swipe scrolls the page. Up to four device labels stay in place as you rotate the globe. Their positions are illustrative and do not reveal device locations.
 
+## Connection controls · preview
 
-https://tailscale.com
+Tap the connection status on Home or open **Settings → Connection controls**.
 
-Private WireGuard® networks made easy
+- **Take a break.** On Android 10+, pause for 15 minutes or an hour. Reconnect early or choose **Stay disconnected** to cancel automatic resume. Android can delay or prevent background starts.
+- **Switch routes.** Choose favorite exit nodes for Home. Save the current exit node, network DNS preference and app selection as a profile, then review it before applying. The app selection affects all accounts.
+- **Automate connections.** Request a connection on cellular or Wi-Fi changes while Waymesh is running. You can skip a named Wi-Fi network. Android may hide its name without location access. Unknown names still trigger a connection. Rules never disconnect based on a network name. A manual disconnect or **Stay disconnected** suspends automatic connections from network rules and Places across the app. Connect manually to restore them, or choose **Resume rules** to wait for the next event.
+- **Investigate problems.** Network health offers a next action and an on-demand check. Review connection counts, direct and relayed ping replies and app traffic. Optional local history keeps up to 50 events. Turning history off clears it.
 
-## Overview
+**Android Private DNS.** On an unmanaged split connection with a named Private DNS provider, Waymesh leaves DNS to Android. **Smart DNS** matches short names and full MagicDNS names against visible devices locally. Open Search or Settings → DNS settings → Look up a device. Select a match to ping it or copy its IP for other apps. This does not change system DNS, install a DNS-only VPN or send your query to a DNS provider. Android keeps handling public lookups after disconnect. The saved Tailscale DNS preference applies again when you return to Automatic. Exit nodes and managed configurations keep their own DNS behavior.
 
-This repository contains the open source Tailscale Android client.
+Open device details to save a web bookmark. To retry a failed Taildrop file, tap the recipient while the share screen is open and choose the file. Add the **Waymesh** widget from your launcher for status and quick connection controls.
 
-## Using
+See the [preview scope and verification checklist](docs/feature-priorities.md) before relying on automation.
 
-#### Tailscale Packages
+## Try it
 
-The latest stable release APK can be obtained from the [Tailscale Packages Stable Track](https://pkgs.tailscale.com/stable/#android).
-
-Unstable releases can be obtained from the [Tailscale Packages Unstable Track](https://pkgs.tailscale.com/unstable/#android).
-
-These APKs include all supported platforms and architectures.  For installing compact APKs, Android TV, or if you want automatic updates, visit the [Google Play Store](https://play.google.com/store/apps/details?id=com.tailscale.ipn).
-
-#### Google Playstore
-
-[<img src="https://play.google.com/intl/en_us/badges/images/generic/en-play-badge.png"
-     alt="Get it on Google Play"
-     height="80">](https://play.google.com/store/apps/details?id=com.tailscale.ipn)
-
-Help us test new features and bug-fixes before they ship to all users! A [beta testing track](https://play.google.com/apps/testing/com.tailscale.ipn) is available on the Play Store. 
-
-#### Amazon Appstore
-
-The app can be downloaded from the [Amazon Appstore](https://www.amazon.com/dp/B0D38TRB3N) for Amazon Fire tablets and Fire TV devices.
-
-#### F-Droid
-
-The [F-Droid](https://f-droid.org/packages/com.tailscale.ipn/) project builds the source code in this repository and maintains independently-built APKs. Note that F-Droid builds are not released, updated, or verified by the Tailscale team.
-
-## Preparing a build environment
-
-There are several options for setting up a build environment. The Android Studio
-path is the most useful path for longer term development.
-
-In all cases you will need:
-
-- Go runtime
-- Android SDK
-- Android SDK components (`make androidsdk` will install them)
-
-### Android Studio
-
-1. Install a Go runtime (https://go.dev/dl/).
-2. Install Android Studio (https://developer.android.com/studio).
-3. Start Android Studio, from the Welcome screen select "More Actions" and "SDK Manager".
-4. In the SDK manager, select the "SDK Tools" tab and install the "Android SDK Command-line Tools (latest)".
-3. Run `make androidsdk` to install the necessary SDK components.
-
-If you would prefer to avoid Android Studio, you can also install an Android
-SDK. The makefile detects common paths, so `sudo apt install android-sdk` is
-sufficient on Debian / Ubuntu systems. To use an Android SDK installed in a
-non-standard location, set the `ANDROID_SDK_ROOT` environment variable to the
-path to the SDK.
-
-If you installed Android Studio the tools may not be in your path. To get the
-correct tool path, run `make androidpath` and export the provided path in your
-shell.
-
-#### Code Formatting
-
-The ktmft plugin on the default setting should be used to autoformat all Java, Kotlin
-and XML files in Android Studio.  Enable "Format on Save".
-
-### Docker
-
-If you wish to avoid installing software on your host system, a Docker based development strategy is available, you can build and start a shell with:
+Waymesh will distribute signed Android APKs exclusively through GitHub Releases. The first release is still in preparation. To build for an ARM64 phone now, set up the [build environment](docs/building.md) and run these commands from the repository root.
 
 ```sh
-make docker-shell
+make tailscale-debug GOMOBILE_TARGET=android/arm64
+adb install -r tailscale-debug.apk
 ```
 
-Several other makefile recipes are available for setting up the proper build environment and running builds.
+Choose **Get Started → Allow VPN access**, review Android’s prompt, then choose **Sign in with Tailscale**. The account page opens in a browser tab inside Waymesh when supported. Close the tab if it stays open. Use **Other sign-in options** for an alternate server or auth key. If you skip setup or update from a previous version, choose **Guided setup** on the signed-out screen. The app ID is `app.waymesh.android`. You can install it alongside the official client. Android allows one active VPN per user or profile, so connecting may replace your current VPN.
 
-Note that the docker makefile recipes s will preserve the image and remove container on completion.
-If changes are made to the build environment or toolchain, cached docker images may need to be rebuilt.
-The docker build image name is parameterized in the makefile and changing it provides a simple means to do this.
+If the network requires device approval, Waymesh waits before routing traffic. Open the admin console or ask an administrator to approve this device. When sign-in stalls, check the hostname in the retry message against your DNS filter log. Waymesh uses your existing DNS settings.
 
-### Nix
+**Live connection status** is optional. In **Settings → Notifications**, enable the **Status bar chip** on Android 16 or newer to request a **VPN ON** indicator beside the clock while Waymesh is in the background. Android controls when it appears. Tap the chip to disconnect or turn the chip off while staying connected. **Connection timer** adds elapsed time to the VPN notification independently. Both options start off. You can finish setup without granting notification permission.
 
-If you have Nix 2.4 or later installed, a Nix development environment can
-be set up with:
+**External automation** starts off. Enable **Allow control from other apps** under **Settings → Connection controls** only if you trust every installed app to request VPN or exit-node changes. Waymesh widgets, shortcuts, notifications and Places work with this switch off.
 
-```sh
-alias nix='nix --extra-experimental-features "nix-command flakes"'
-nix develop
-```
+**Privacy** · Read the [Waymesh privacy notice](android/src/main/res/raw/waymesh_privacy.txt) or open it offline in **About Waymesh**. Remote client logging starts off on unmanaged installations. Managed devices can require logging.
 
-The flake provides host tools such as Java, `make`, `curl`, and `git`, and
-points the build at a repo-local Android SDK in `./android-sdk`. The SDK
-directory is ignored by Git and is reused across builds.
+## Places · experimental
 
-On first use, install the Android SDK components:
+Under **Settings → Places**, search for an address or landmark, enter decimal coordinates such as `52.516, 13.377`, or choose **Use current location**. Select a result, give it a name, set a radius and choose what happens when you arrive or leave. For example, leave the VPN unchanged on arrival and request a connection on departure. Saving a rule does not switch the VPN.
 
-```sh
-make androidsdk
-```
+Address suggestions use Android’s geocoder. Your provider may receive the search text. A complete coordinate pair is parsed locally. Monitoring requires Google Play services, precise location and background access. Waymesh keeps saved areas on the phone and uses system geofencing without recording a trip history. You can pause or forget each rule. Automatic disconnection requires Android 10 or later and respects always-on and managed VPN restrictions.
 
-Then build normally:
+**Events may be delayed or missed.** Keep the VPN on manually when uninterrupted routing matters. See [verification limits](docs/verification.md#places) before relying on automation.
 
-```sh
-make tailscale-debug
-```
+## Project
 
-The debug APK is written to `./tailscale-debug.apk`.
+[Contribute](CONTRIBUTING.md) · [Browse the source artwork](docs/brand/mark.svg) · [License](LICENSE) · [Patents](PATENTS)
 
-For one-shot commands without entering an interactive shell:
-
-```sh
-nix develop --command make androidsdk
-nix develop --command make tailscale-debug
-```
-
-For faster Kotlin-only iteration while avoiding the `gomobile bind` step:
-
-```sh
-nix develop --command bash -lc 'cd android && ./gradlew ktfmtCheck compileDebugKotlin'
-```
-
-  ## Integration tests
-    
-  In GitHub Actions, integration tests run automatically for pull requests that change relevant Android, Go, or build/test infrastructure code. They can also be triggered by adding the run-integration-test label to a pull request or manually through the Integration Test workflow. The UI smoke test runs as its own Smoke Test check on every pull request, and both checks also run three times a night on main.
-
-## Building
-
-```sh
-make apk
-make install
-```
-
-## Building a release
-
-Use `make tag_release` to stamp the Play Store version code, update the version
-name, and tag the current commit. The version code is derived from wall-clock
-time (minutes since the Unix epoch) at release time and committed into
-`android/build.gradle`, so it increases monotonically across all builds and
-branches while staying fixed for any given commit.
-
-We only guarantee to support the latest Go release and any Go beta or
-release candidate builds (currently Go 1.14) in module mode. It might
-work in earlier Go versions or in GOPATH mode, but we're making no
-effort to keep those working.
-
-## Developing on a Fire Stick TV
-
-On the Fire Stick:
-
-* Settings > My Fire TV > Developer Options > ADB Debugging > ON
-
-Then some useful commands:
-```
-adb connect 10.2.200.213:5555
-adb install -r tailscale-fdroid.apk
-adb shell am start -n com.tailscale.ipn/com.tailscale.ipn.MainActivity
-adb shell pm uninstall com.tailscale.ipn
-```
-
-## Bugs
-
-Please file any issues about this code or the hosted service on
-[the tailscale issue tracker](https://github.com/tailscale/tailscale/issues).
-
-## Contributing
-
-`under_construction.gif`
-
-PRs welcome, but we are still working out our contribution process and
-tooling.
-
-We require [Developer Certificate of
-Origin](https://en.wikipedia.org/wiki/Developer_Certificate_of_Origin)
-`Signed-off-by` lines in commits.
-
-## About Us
-
-We are [Tailscale](https://tailscale.com). See
-https://tailscale.com/company for more about us and what we're
-building.
-
-WireGuard is a registered trademark of Jason A. Donenfeld.
+Waymesh builds on [tailscale/tailscale-android](https://github.com/tailscale/tailscale-android) and uses the Tailscale network engine. It is an independent community fork. Tailscale Inc. does not publish or support Waymesh. WireGuard is a registered trademark of Jason A. Donenfeld.

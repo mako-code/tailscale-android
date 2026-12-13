@@ -69,11 +69,12 @@ class ExitNodePickerViewModel(private val dataSource: ExitNodePickerDataSource) 
     viewModelScope.launch {
       combine(dataSource.netmap, dataSource.prefs) { netmap, prefs -> netmap to prefs }
           .collect { (netmap, prefs) ->
-            val exitNodeId = prefs?.activeExitNodeID ?: prefs?.selectedExitNodeID
-            netmap?.Peers?.let { peers ->
+            val exitNodeId = prefs?.activeExitNodeID
+            netmap?.Peers.orEmpty().let { peers ->
               val allNodes =
                   peers
-                      .filter { it.isExitNode }
+                      .filter { it.isExitNode && it.StableID.isNotBlank() }
+                      .distinctBy { it.StableID }
                       .map {
                         ExitNode(
                             id = it.StableID,
@@ -139,19 +140,19 @@ class ExitNodePickerViewModel(private val dataSource: ExitNodePickerDataSource) 
                 // Only show the Mullvad info view if the user is an admin and is using a Tailscale
                 // control server, as it wouldn't be actionable information otherwise.
                 _shouldShowMullvadInfo.value =
-                    netmap.SelfNode.isAdmin && prefs.ControlURL.endsWith(".tailscale.com")
+                    netmap?.SelfNode?.isAdmin == true && prefs.ControlURL.endsWith(".tailscale.com")
               }
             }
           }
     }
   }
 
-  suspend fun setExitNode(node: ExitNode) {
+  suspend fun setExitNode(node: ExitNode): Result<Ipn.Prefs> {
     val prefsOut = Ipn.MaskedPrefs()
     prefsOut.ExitNodeID = node.id
 
-    suspendCancellableCoroutine<Unit> { continuation ->
-      dataSource.editPrefs(viewModelScope, prefsOut) { continuation.resume(Unit) }
+    return suspendCancellableCoroutine { continuation ->
+      dataSource.editPrefs(viewModelScope, prefsOut) { continuation.resume(it) }
     }
   }
 

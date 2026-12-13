@@ -62,42 +62,20 @@ class PeerCategorizer {
   var lastSearchResult: List<PeerSet> = emptyList()
   var lastSearchTerm: String = ""
 
+  fun clear() {
+    peerSets = emptyList()
+    lastSearchTerm = ""
+    lastSearchResult = emptyList()
+  }
+
   fun regenerateGroupedPeers(netmap: Netmap.NetworkMap) {
     val peers: List<Tailcfg.Node> = netmap.Peers.orEmpty()
     val selfNode = netmap.SelfNode
 
-    val duplicateStableIDs = peers.groupBy { it.StableID }.filterValues { it.size > 1 }
-    val duplicateNodeIDs = peers.groupBy { it.ID }.filterValues { it.size > 1 }
-    val selfInPeersByStableID = peers.any { it.StableID == selfNode.StableID }
-    val selfInPeersByNodeID = peers.any { it.ID == selfNode.ID }
-
-    check(
-        duplicateStableIDs.isEmpty() &&
-            duplicateNodeIDs.isEmpty() &&
-            !selfInPeersByStableID &&
-            !selfInPeersByNodeID
-    ) {
-      buildString {
-        append("Invalid PeerCategorizer input")
-        append("; peers=${peers.size}")
-        append("; selfNodeID=${selfNode.ID}")
-        append("; selfStableID=${selfNode.StableID}")
-        append("; duplicateStableIDs=${duplicateStableIDs.keys}")
-        append("; duplicateNodeIDs=${duplicateNodeIDs.keys}")
-        append("; selfInPeersByStableID=$selfInPeersByStableID")
-        append("; selfInPeersByNodeID=$selfInPeersByNodeID")
-        if (duplicateStableIDs.isNotEmpty()) {
-          append("; entries=")
-          append(
-              duplicateStableIDs.entries.joinToString("|") { (stableID, nodes) ->
-                "$stableID=[" +
-                    nodes.joinToString(",") { node -> "nodeID=${node.ID}/user=${node.User}" } +
-                    "]"
-              }
-          )
-        }
-      }
-    }
+    // A snapshot can overlap a delta. Keep self authoritative and never generate
+    // two LazyColumn keys for the same node.
+    val seenStable = hashSetOf(selfNode.StableID)
+    val seenIds = hashSetOf(selfNode.ID)
 
     val grouped = mutableMapOf<UserID, MutableList<Tailcfg.Node>>()
 
@@ -108,7 +86,12 @@ class PeerCategorizer {
 
     val me = netmap.currentUserProfile()
 
-    for (peer in (peers + selfNode)) {
+    for (peer in (sequenceOf(selfNode) + peers.asSequence().filterNot { it === selfNode })) {
+      if (peer !== selfNode) {
+        if (peer.StableID.isBlank() || peer.StableID in seenStable || peer.ID in seenIds) continue
+        seenStable.add(peer.StableID)
+        seenIds.add(peer.ID)
+      }
       val userId = peer.User
       val profile = netmap.userProfile(userId)
 
@@ -179,7 +162,7 @@ class PeerCategorizer {
       val matchingPeers = peers.filter { peer ->
         val matchDisplay = peer.displayName.contains(searchTerm, ignoreCase = true)
         val matchAddress = peer.Addresses.orEmpty().fastAny { it.contains(searchTerm) }
-        matchDisplay || matchAddress
+        matchDisplay || matchAddress || peer.Name.contains(searchTerm, ignoreCase = true)
       }
 
       if (matchingPeers.isNotEmpty()) PeerSet(peerSet.id, peerSet.title, matchingPeers) else null

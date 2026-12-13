@@ -24,7 +24,10 @@ const (
 	strAuthKeyMenu              = "auth_key_menu"
 	strChooseExitNode           = "choose_exit_node"
 	strConnected                = "connected"
-	strContinue                 = "_continue"
+	strSetupConsent             = "setup_permission"
+	strSetupOther               = "setup_other"
+	strSetupDone                = "setup_done"
+	strLiveStatus               = "wm_live_title"
 	strCustomControlDesc        = "custom_control_menu_desc"
 	strCustomControlMenu        = "custom_control_menu"
 	strDNSSettings              = "dns_settings"
@@ -34,7 +37,7 @@ const (
 	strFailedToSave             = "failed_to_save"
 	strGetStarted               = "getStarted"
 	strLogOut                   = "log_out"
-	strLoginToJoin              = "login_to_join_your_tailnet"
+	strLoginToJoin              = "wm_login"
 	strLogoutFailed             = "logout_failed_title"
 	strNone                     = "none"
 	strOK                       = "ok"
@@ -63,7 +66,7 @@ var smokeStrings = []string{
 	strAuthKeyMenu,
 	strChooseExitNode,
 	strConnected,
-	strContinue,
+	strSetupConsent, strSetupOther, strSetupDone, strLiveStatus,
 	strCustomControlDesc,
 	strCustomControlMenu,
 	strDNSSettings,
@@ -111,20 +114,22 @@ func parseAppStrings(data []byte) (map[string]string, error) {
 
 func appString(t *testing.T, name string) string {
 	t.Helper()
-	path := filepath.Join(repoRoot(t), "android", "src", "main", "res", "values", "strings.xml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	for _, file := range []string{"strings.xml", "waymesh.xml", "setup.xml"} {
+		path := filepath.Join(repoRoot(t), "android", "src", "main", "res", "values", file)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := parseAppStrings(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := m[name]; s != "" {
+			return s
+		}
 	}
-	m, err := parseAppStrings(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, ok := m[name]
-	if !ok || s == "" {
-		t.Fatalf("string resource %q not found in %s", name, path)
-	}
-	return s
+	t.Fatalf("string resource %q not found", name)
+	return ""
 }
 
 func TestAppStrings(t *testing.T) {

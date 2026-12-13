@@ -3,68 +3,45 @@
 
 package com.tailscale.ipn.ui.view
 
-import android.app.Activity
-import android.os.Build
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SearchBar
-import androidx.compose.material3.SearchBarDefaults
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.withResumed
 import androidx.navigation.NavController
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.navigation.PeerDetailsRoute
-import com.tailscale.ipn.ui.theme.listItem
-import com.tailscale.ipn.ui.util.Lists
+import com.tailscale.ipn.ui.theme.off
+import com.tailscale.ipn.ui.theme.on
 import com.tailscale.ipn.ui.viewModel.MainViewModel
-import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchView(
     viewModel: MainViewModel,
@@ -72,181 +49,233 @@ fun SearchView(
     onNavigateBack: () -> Unit,
     autoFocus: Boolean, // Pass true if coming from the main view, false otherwise.
 ) {
+  val listState = rememberLazyListState()
+  // This is a destination, so NavHost owns the Back gesture. A collapsible
+  // search bar here would swallow Back and leave an empty destination.
+  Column(
+      Modifier.fillMaxSize()
+          .background(MaterialTheme.colorScheme.background)
+          .safeDrawingPadding()
+          .imePadding()
+  ) {
+    // Cursor and composing region changes belong to the input alone. The
+    // list only needs to see results as the debounced filter publishes them.
+    SearchInput(viewModel, listState, onNavigateBack, autoFocus)
+    SearchResults(viewModel, listState, navController)
+  }
+}
+
+@Composable
+private fun SearchInput(
+    viewModel: MainViewModel,
+    listState: LazyListState,
+    onNavigateBack: () -> Unit,
+    autoFocus: Boolean,
+) {
   // Use TextFieldValue to preserve text and cursor position.
   var searchFieldValue by
       rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
-  val searchTerm = searchFieldValue.text
 
-  val filteredPeers by viewModel.searchViewPeers.collectAsState()
-  val netmap by viewModel.netmap.collectAsState()
-  val keyboardController = LocalSoftwareKeyboardController.current
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
   val focusRequester = remember { FocusRequester() }
   val focusManager = LocalFocusManager.current
-  var expanded by rememberSaveable { mutableStateOf(true) }
-  val context = LocalContext.current as Activity
-  val listState = rememberLazyListState()
 
-  val noResultsBackground =
-      if (isSystemInDarkTheme()) {
-        MaterialTheme.colorScheme.surface // color for dark mode
-      } else {
-        MaterialTheme.colorScheme.surfaceContainer // color for light mode
+  DisposableEffect(viewModel) {
+    viewModel.updateSearchTerm(searchFieldValue.text)
+    onDispose { viewModel.updateSearchTerm("") }
+  }
+
+  // Wait for this destination to finish entering. A cancelled Back preview
+  // must never summon the keyboard over the device details screen.
+  LaunchedEffect(lifecycle, autoFocus) {
+    if (autoFocus)
+        lifecycle.withResumed {
+          focusRequester.requestFocus()
+          viewModel.disableSearchAutoFocus()
+        }
+  }
+
+  fun update(value: TextFieldValue) {
+    if (value.text != searchFieldValue.text) {
+      viewModel.updateSearchTerm(value.text)
+      // Avoid scheduling a full list remeasure on every keystroke while the
+      // debounced result set is unchanged and already at the top.
+      if (listState.canScrollBackward || listState.isScrollInProgress)
+          listState.requestScrollToItem(0)
+    }
+    searchFieldValue = value
+  }
+
+  OutlinedTextField(
+      value = searchFieldValue,
+      onValueChange = ::update,
+      modifier =
+          Modifier.fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 8.dp)
+              .focusRequester(focusRequester),
+      shape = RoundedCornerShape(28.dp),
+      singleLine = true,
+      placeholder = { Text(stringResource(R.string.smart_search)) },
+      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+      keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+      leadingIcon = {
+        IconButton(
+            onClick = {
+              if (lifecycle.currentState == Lifecycle.State.RESUMED) {
+                focusManager.clearFocus()
+                onNavigateBack()
+              }
+            }
+        ) {
+          Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+        }
+      },
+      trailingIcon = {
+        if (searchFieldValue.text.isNotEmpty()) {
+          IconButton(
+              onClick = {
+                update(TextFieldValue())
+                focusRequester.requestFocus()
+              }
+          ) {
+            Icon(Icons.Default.Clear, stringResource(R.string.clear_search))
+          }
+        }
+      },
+  )
+}
+
+@Composable
+private fun SearchResults(
+    viewModel: MainViewModel,
+    listState: LazyListState,
+    navController: NavController,
+) {
+  val filteredPeers by viewModel.searchViewPeers.collectAsStateWithLifecycle()
+  val self by viewModel.selfNode.collectAsStateWithLifecycle()
+  val selfId = self?.StableID
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val focusManager = LocalFocusManager.current
+  val match by viewModel.smartMatches.collectAsStateWithLifecycle()
+  val query by viewModel.searchTerm.collectAsStateWithLifecycle()
+  val connected by viewModel.isVpnActive.collectAsStateWithLifecycle()
+  val resolved =
+      match?.takeIf { connected && it.self == selfId && it.query == query }?.nodes.orEmpty()
+  fun openDevice(id: String) {
+    if (
+        lifecycle.currentState == Lifecycle.State.RESUMED &&
+            viewModel.isVpnActive.value &&
+            viewModel.selfNode.value?.StableID == selfId
+    ) {
+      focusManager.clearFocus()
+      viewModel.disableSearchAutoFocus()
+      navController.navigate(PeerDetailsRoute(id))
+    }
+  }
+  if (filteredPeers.isEmpty() && resolved.isEmpty()) {
+    // The index briefly starts empty on entry and when restoring a query.
+    // Avoid flashing a false empty state during the navigation animation.
+    var showEmpty by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+      delay(180)
+      showEmpty = true
+    }
+    if (showEmpty)
+        Text(
+            stringResource(R.string.no_results),
+            Modifier.padding(20.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    return
+  }
+  LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+    if (resolved.isNotEmpty()) {
+      item("smart-title") {
+        SectionLabel(R.string.smart_dns)
+        if (resolved.size > 1) Hint(stringResource(R.string.smart_ambiguous))
       }
-
-  val callback = OnBackInvokedCallback {
-    focusManager.clearFocus(force = true)
-    keyboardController?.hide()
-    onNavigateBack()
-    viewModel.updateSearchTerm("")
-  }
-
-  DisposableEffect(Unit) {
-    val dispatcher = context.onBackInvokedDispatcher
-    dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-    onDispose { dispatcher.unregisterOnBackInvokedCallback(callback) }
-  }
-
-  LaunchedEffect(searchTerm, filteredPeers) {
-    if (searchTerm.isEmpty() && filteredPeers.isNotEmpty()) {
-      delay(100.milliseconds) // Give Compose time to update list
-      listState.scrollToItem(0)
-    }
-  }
-
-  // Use the autoFocus parameter to decide if we request focus when entering.
-  LaunchedEffect(autoFocus) {
-    if (autoFocus) {
-      delay(300.milliseconds) // Delay to ensure UI is fully composed
-      focusRequester.requestFocus()
-      keyboardController?.show()
-    }
-  }
-
-  Box(modifier = Modifier.fillMaxSize()) {
-    Column(modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)) {
-      SearchBar(
-          modifier = Modifier.fillMaxWidth(),
-          inputField = {
-            SearchBarDefaults.InputField(
-                query = searchTerm,
-                onQueryChange = { newQuery ->
-                  // Create a new TextFieldValue with updated text and set cursor to the end.
-                  searchFieldValue =
-                      TextFieldValue(newQuery, selection = TextRange(newQuery.length))
-                  viewModel.updateSearchTerm(newQuery)
-                  expanded = true
-                },
-                onSearch = { newQuery ->
-                  searchFieldValue =
-                      TextFieldValue(newQuery, selection = TextRange(newQuery.length))
-                  viewModel.updateSearchTerm(newQuery)
-                  focusManager.clearFocus()
-                  keyboardController?.hide()
-                },
-                expanded = expanded,
-                onExpandedChange = { expanded = it },
-                placeholder = { Text(text = stringResource(R.string.search)) },
-                leadingIcon = {
-                  IconButton(
-                      onClick = {
-                        focusManager.clearFocus()
-                        onNavigateBack()
-                        viewModel.updateSearchTerm("")
-                      }
-                  ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.search),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                },
-                trailingIcon = {
-                  if (searchTerm.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                          searchFieldValue = TextFieldValue("", selection = TextRange(0))
-                          viewModel.updateSearchTerm("")
-                          focusManager.clearFocus()
-                          keyboardController?.hide()
-                        }
-                    ) {
-                      Icon(
-                          Icons.Default.Clear,
-                          contentDescription = stringResource(R.string.clear_search),
-                      )
-                    }
-                  }
-                },
-            )
-          },
-          expanded = expanded,
-          onExpandedChange = { expanded = it },
-      ) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-          if (filteredPeers.isEmpty()) {
-            // When there are no filtered peers, show a "No results" message.
-            item {
-              Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                Lists.LargeTitle(
-                    stringResource(id = R.string.no_results),
-                    bottomPadding = 8.dp,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Light,
-                    backgroundColor = noResultsBackground,
-                    fontColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
+      items(resolved, key = { "smart:" + it.StableID }) { peer ->
+        val address = peer.rememberPrimaryAddress()
+        SettingsGroup(spaced = true) {
+          Row(
+              Modifier.fillMaxWidth()
+                  .clickable { openDevice(peer.StableID) }
+                  .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(Modifier.weight(1f)) {
+              Text(peer.nameWithoutTrailingDot, style = MaterialTheme.typography.bodyMedium)
+              Text(
+                  address.orEmpty(),
+                  style = MaterialTheme.typography.titleMedium,
+                  color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                  stringResource(
+                      if (peer.Online == true || peer.StableID == selfId) R.string.smart_local
+                      else R.string.smart_offline
+                  ),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
             }
-          } else {
-            var firstGroup = true
-            filteredPeers.forEach { peerSet ->
-              if (!firstGroup) {
-                item { Lists.ItemDivider() }
-              }
-              firstGroup = false
-
-              peerSet.nodes.forEachIndexed { index, peer ->
-                if (index > 0) {
-                  item(key = "divider_${peer.StableID}") { Lists.ItemDivider() }
-                }
-                item(key = "peer_${peer.StableID}") {
-                  ListItem(
-                      colors = MaterialTheme.colorScheme.listItem,
-                      headlineContent = {
-                        Column {
-                          Row(verticalAlignment = Alignment.CenterVertically) {
-                            val onlineColor = peer.connectedColor(netmap)
-                            Box(
-                                modifier =
-                                    Modifier.size(10.dp)
-                                        .background(onlineColor, RoundedCornerShape(50))
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(peer.displayName)
-                          }
-                        }
-                      },
-                      supportingContent = {
-                        Column {
-                          Text(peerSet.sectionTitle())
-                          Text(peer.Addresses?.firstOrNull()?.split("/")?.first() ?: "No IP")
-                        }
-                      },
-                      modifier =
-                          Modifier.fillMaxWidth()
-                              .padding(horizontal = 4.dp, vertical = 0.dp)
-                              .clickable {
-                                viewModel.disableSearchAutoFocus()
-                                navController.navigate(PeerDetailsRoute(peer.StableID))
-                              },
-                  )
-                }
-              }
-            }
+            CopyAddress(peer, address)
           }
         }
       }
+    }
+    val exact = resolved.mapTo(mutableSetOf()) { it.StableID }
+    filteredPeers.forEach { group ->
+      items(
+          if (exact.isEmpty()) group.nodes else group.nodes.filterNot { it.StableID in exact },
+          key = { it.StableID },
+      ) { peer ->
+        SearchResult(
+            name = peer.displayName,
+            owner = group.sectionTitle(),
+            address = peer.rememberPrimaryAddress(),
+            connected = peer.Online == true || peer.StableID == selfId,
+        ) {
+          openDevice(peer.StableID)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SearchResult(
+    name: String,
+    owner: String,
+    address: String?,
+    connected: Boolean,
+    onClick: () -> Unit,
+) {
+  // The number of lines is known. A regular row avoids measuring the
+  // supporting text's intrinsic height on every item entering the viewport.
+  val colors = MaterialTheme.colorScheme
+  Row(
+      Modifier.fillMaxWidth()
+          .background(colors.surface)
+          .clickable(onClick = onClick)
+          .heightIn(min = if (address == null) 72.dp else 88.dp)
+          .padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(16.dp),
+  ) {
+    Spacer(Modifier.size(10.dp).background(if (connected) colors.on else colors.off, CircleShape))
+    Column {
+      Text(
+          name,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          style = MaterialTheme.typography.bodyLarge,
+          color = colors.onSurface,
+      )
+      val secondary = MaterialTheme.typography.bodyMedium
+      Text(owner, style = secondary, color = colors.onSurfaceVariant)
+      if (address != null) Text(address, style = secondary, color = colors.onSurfaceVariant)
     }
   }
 }

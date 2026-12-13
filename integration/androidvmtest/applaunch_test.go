@@ -18,7 +18,8 @@ func launchApp(t *testing.T, e *androidEnv) {
 func completeFirstRun(t *testing.T, e *androidEnv) {
 	t.Helper()
 	getStarted := appString(t, strGetStarted)
-	loginToJoin := appString(t, strLoginToJoin)
+	consent := appString(t, strSetupConsent)
+	options := appString(t, strSetupOther)
 	var tappedGetStarted, acceptedVPN bool
 	pollUI(t, e.adb, "the logged-out main screen", func(s uiScreen) bool {
 		if n, ok := s.find(isVPNConsentOK); ok {
@@ -38,7 +39,11 @@ func completeFirstRun(t *testing.T, e *androidEnv) {
 			tappedGetStarted = true
 			return false
 		}
-		return s.has(withText(loginToJoin))
+		if n, ok := s.find(withText(consent)); ok && !acceptedVPN {
+			tap(t, e.adb, n)
+			return false
+		}
+		return s.has(withText(options))
 	})
 	if !acceptedVPN {
 		t.Fatal("reached the logged-out main screen without the VPN consent dialog; is ACTIVATE_VPN still allowed?")

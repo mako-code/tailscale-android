@@ -190,7 +190,51 @@ class DNSSettingsViewModelTest {
     }
   }
 
+  @Test
+  fun preferenceDoesNotImplyWorkingDns() = runTest {
+    val (source, vm) = startWith(Tailcfg.DNSConfig())
+    try {
+      assertEquals(DNSEnablementState.ENABLED, vm.uiState.value.enablementState)
+      source.dnsWarning.value = true
+      runCurrent()
+      assertEquals(DNSEnablementState.DEGRADED, vm.uiState.value.enablementState)
+      source.vpnActive.value = false
+      runCurrent()
+      assertEquals(DNSEnablementState.NOT_RUNNING, vm.uiState.value.enablementState)
+      assertEquals(true, vm.uiState.value.useCorpDNS)
+      source.state.value = Ipn.State.NeedsLogin
+      source.vpnActive.value = true
+      runCurrent()
+      assertEquals(DNSEnablementState.NOT_RUNNING, vm.uiState.value.enablementState)
+    } finally {
+      vm.viewModelScope.cancel()
+    }
+  }
+
+  @Test
+  fun firstFrameUsesExistingConnectionBeforeDnsQuery() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    val source = FakeDNSSettingsDataSource()
+    fun checkInitial(expected: DNSEnablementState) {
+      val model = DNSSettingsViewModel(source)
+      try {
+        assertEquals(expected, model.uiState.value.enablementState)
+        assertEquals(source.prefs.value?.CorpDNS == true, model.uiState.value.useCorpDNS)
+        assertEquals(0, source.requests.size)
+      } finally {
+        model.viewModelScope.cancel()
+      }
+    }
+    checkInitial(DNSEnablementState.UNKNOWN)
+    source.prefs.value = Ipn.Prefs(CorpDNS = false)
+    checkInitial(DNSEnablementState.DISABLED)
+    source.vpnActive.value = false
+    checkInitial(DNSEnablementState.NOT_RUNNING)
+  }
+
   private class FakeDNSSettingsDataSource : DNSSettingsDataSource {
+    override val vpnActive = MutableStateFlow(true)
+    override val dnsWarning = MutableStateFlow(false)
     override val state = MutableStateFlow(Ipn.State.Running)
     override val prefs = MutableStateFlow<Ipn.Prefs?>(Ipn.Prefs(CorpDNS = true))
     override val dnsSettingsPolicy =

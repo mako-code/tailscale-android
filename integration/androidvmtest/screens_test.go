@@ -14,8 +14,8 @@ const (
 	chromePackage     = "com.android.chrome"
 	settingsDesc      = "Open settings"
 	accountsMenuDesc  = "menu"
-	settingsDeepLink  = "tailscale://navigate/settings"
-	mainDeepLink      = "tailscale://navigate/main/devices"
+	settingsDeepLink  = "waymesh://navigate/settings"
+	mainDeepLink      = "waymesh://navigate/main/devices"
 )
 
 func isVPNConsentOK(n uiNode) bool {
