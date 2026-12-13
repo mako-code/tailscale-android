@@ -1,0 +1,41 @@
+name: Bug report
+description: Describe a reproducible Waymesh problem on Android.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is public. [Report security issues privately](https://github.com/mako-code/waymesh/security/advisories/new).
+        Replace device names, network names and addresses with examples. Omit account details, location, keys, login links, report IDs and raw logs.
+  - type: input
+    id: version
+    attributes:
+      label: Waymesh version and installation source
+      placeholder: 1.0.0 from GitHub Releases
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version and phone model
+      placeholder: Android 16 on Pixel 9
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with the initial connection state. Include how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Network conditions
+      description: Wi-Fi or cellular, exit node on or off, Private DNS mode, and any active rules. Leave out personal values.

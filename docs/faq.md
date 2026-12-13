@@ -1,0 +1,41 @@
+# Waymesh help
+
+[Install and update](../README.md#install-and-update) · [Report a bug](https://github.com/mako-code/waymesh/issues/new/choose) · [Private security reports](../SECURITY.md)
+
+## Can I use my existing Tailscale account?
+
+Yes. Install Waymesh alongside the official client and sign in to your existing network. Android allows one active VPN per profile. Starting Waymesh can replace another VPN. Your administrator may see a new device that needs approval. Keep the existing device registered until the new one works.
+
+## What if Android refuses the update?
+
+Check the [signer](../SECURITY.md#verify-the-signer) and version first. Update the public build in place with a newer official Waymesh APK. A developer-signed build uses a different key. Switching from one requires a reinstall, which removes local settings, places and account state. Record any rules you need first and expect to sign in again. Avoid uninstalling a working version to resolve an unexpected signature mismatch.
+
+## Sign-in never opens
+
+1. Confirm a browser is installed in the same Android profile and your internet works outside Waymesh.
+2. Check Network health and your DNS filter for blocked requests to the hostname shown by Waymesh. For Tailscale, check controlplane.tailscale.com and login.tailscale.com. For a different server, check its own hostname.
+3. Return to Waymesh and retry. Close the browser tab after signing in if it stays open. Never share a sign-in URL.
+
+## Why am I waiting for approval?
+
+Your administrator needs to authorize this device. Waymesh waits before routing traffic. Follow the admin console link if you have permission, or ask your administrator. If Android blocks all traffic outside an always-on VPN, contact whoever manages that policy.
+
+## Why does an address work when a name does not?
+
+With a named Android Private DNS provider and a normal split connection, search in Waymesh for the short name or full MagicDNS name. This looks up visible devices locally. Copy the IP for apps that cannot resolve the name. An exit node or a managed policy can change DNS behavior.
+
+## How do I keep the VPN off?
+
+Disconnect using the Home switch. During a timed pause choose **Stay disconnected**. This suspends network rules and Places across accounts. Connect manually to re-enable them or use **Settings → Connection controls → Resume rules** to wait for the next event. Android can delay scheduled resumes.
+
+## Why did a place or Wi-Fi rule miss a change?
+
+Places needs Google Play services, system location and precise background access. A saved place reacts to future boundary crossings. Saving a place does not immediately switch the VPN. Network rules run while Waymesh is running. Android can withhold Wi-Fi names, so a named exception may not match. Check manual hold before relying on automation. Keep the VPN on manually when continuity matters.
+
+## Where is the VPN indicator?
+
+Android controls notification visibility. Enable notifications and request the status bar chip in **Settings → Notifications** on Android 16 or newer. The optional timer is separate. Some devices show only a regular notification.
+
+## What should I include in a report?
+
+Use the [bug form](https://github.com/mako-code/waymesh/issues/new/choose) for Waymesh problems. Include the versions and steps to reproduce on a test network. Remove names, IPs, locations, keys, DNS profiles, sign-in links and support IDs from screenshots. Send security issues through [private reporting](../SECURITY.md).

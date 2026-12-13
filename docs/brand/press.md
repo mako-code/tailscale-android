@@ -6,15 +6,15 @@ Waymesh is an independent Android client for Tailscale. Its dotted globe shows y
 
 ## Announcement
 
-Meet Waymesh, a new way to use your Tailscale network on Android. Pin the machines you reach for every day, check a connection with a live ping graph and choose where your internet traffic exits. Switch between light and dark themes or follow your phone. The Android preview is in development.
+Meet Waymesh, a new way to use your Tailscale network on Android. Pin the machines you reach for every day, check a connection with a live ping graph and choose where your internet traffic exits. Switch between light and dark themes or follow your phone. Download the signed APK from [GitHub Releases](https://github.com/mako-code/waymesh/releases/latest).
 
 ## Short post
 
-Your devices, one network. Meet Waymesh for Android. Find your machines on a dotted globe, check a route and send files over your Tailscale network. Independent project, currently in development.
+Your devices, one network. Meet Waymesh for Android. Find your machines on a dotted globe, check a route and send files over your Tailscale network. An independent Android client for Tailscale. https://github.com/mako-code/waymesh
 
 ## Publishing notes
 
-- **Status** — The first stable Android release is in preparation. Signed APKs will be available only through GitHub Releases. Places is experimental. Keep battery and speed comparisons out of launch copy until measured.
+- **Status** — Waymesh 1.0.0 is distributed through GitHub Releases. Places is experimental. Keep battery and speed comparisons out of launch copy until measured.
 - **Credit** — Waymesh contributors. Based on the open-source Tailscale Android client. Waymesh is independent of Tailscale Inc.
 - **Artwork** — Use the two-tone globe on light surfaces and the mint version on dark ones. Leave at least one node diameter of clear space around the mark. Use the square icon for stores that apply their own mask.
 - **Palette** — Pine `#073F37`, Alpine `#00694F`, mint `#A4F5CA`, sea glass `#63D6BD`, chalk `#F6F7F3`. Use system sans-serif for interface copy.

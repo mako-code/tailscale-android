@@ -1,4 +1,16 @@
-# Android preview checks
+# Waymesh verification
+
+## 1.0.0 release preparation
+
+13 December 2026 · Tailscale 1.106.5 · Android 17
+
+The production-signed candidate upgraded an existing installation on an ARM64 emulator. Guided setup and retry reached Tailscale sign-in. Two physical phones received the matching app payload under their existing development signing identity.
+
+On a signed-in Pixel 10 Pro XL, twelve complete network samples passed across connected, paused and disconnected states with strict Private DNS. A device lookup returned ten direct ping replies. A saved profile restored the DNS preference. A 15-minute pause resumed automatically within the first six seconds of sampling after the deadline, with the screen awake. Cancelling an hour-long pause removed the scheduled work. A test place registered and was removed. These tests cover the candidate before the launch link and version-code changes.
+
+Short idle samples do not establish battery endurance. Real geofence crossings, carrier handoffs, sustained deep idle and runtime tests on older Android versions remain open. See the [roadmap](../ROADMAP.md).
+
+## Earlier Android checks
 
 12 December 2026 · ARM64 · Android 17 · [Current risks and next checks](../ROADMAP.md)
 

@@ -2,7 +2,7 @@
 
 ![Waymesh network globe and wordmark](../../metadata/en-US/images/featureGraphic.png)
 
-[Vector mark](mark.svg) · [App icon](../../metadata/en-US/images/icon.png) · [Screenshots](../../metadata/en-US/images/phoneScreenshots) · [Press notes and copy](press.md) · [Listing](../../metadata/en-US)
+[Product tour](https://github.com/mako-code/waymesh/releases/download/v1.0.0/Waymesh-tour.mp4) · [Vector mark](mark.svg) · [App icon](../../metadata/en-US/images/icon.png) · [Screenshots](../../metadata/en-US/images/phoneScreenshots) · [Press notes and copy](press.md) · [Listing](../../metadata/en-US)
 
 The mark pairs a silhouette of Earth with a single satellite above the Mediterranean. Keep the coastlines transparent and the gap around the satellite clear. Use the supplied single-color silhouette on small surfaces.
 

@@ -46,7 +46,7 @@
     <string name="bug_report_instructions_prefix">For Tailscale service issues,&#160;</string>
     <string name="bug_report_instructions_linktext">contact Tailscale support&#160;</string>
     <string name="bug_report_instructions_suffix"> and include the identifier below.</string>
-    <string name="bug_report_id_desc">Include the ID when contacting Tailscale about a network issue. For Waymesh interface issues, use the project link in About.</string>
+    <string name="bug_report_id_desc">Include the ID when contacting Tailscale about a network issue. Keep report IDs and network details out of public issues.</string>
 
     <!-- Strings for the settings screen -->
     <string name="settings_title">Settings</string>

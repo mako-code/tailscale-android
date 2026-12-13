@@ -1,3 +1,5 @@
+name: License headers
+
 on:
   push:
     branches:
@@ -9,11 +11,16 @@ on:
     branches:
       - "main"
 
+permissions:
+  contents: read
+
 jobs:
   license_headers:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: check license headers
         run: ./scripts/check_license_headers.sh .

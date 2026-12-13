@@ -1,70 +1,74 @@
-![Waymesh — Your devices, one network. A dotted globe connects four points.](docs/images/waymesh.png)
+![Waymesh. Your devices, one network.](docs/images/waymesh.png)
 
 # Waymesh for Android
 
-Waymesh is an independent Android client for [Tailscale](https://tailscale.com/). Find a computer on your private network, check how it connects and send it a file from your phone.
+Find your home server, ping your laptop or switch to a travel route from your phone. Waymesh is an independent Android client for your existing [Tailscale](https://tailscale.com/) network.
 
-**Development preview** · Android 8+ · [Build](docs/building.md) · [Test results](docs/verification.md) · [Roadmap](ROADMAP.md) · [Press kit](docs/brand/README.md)
+[![Download Waymesh 1.0.0 APK](https://img.shields.io/badge/Download_APK-1.0.0-00694F?style=for-the-badge)](https://github.com/mako-code/waymesh/releases/download/v1.0.0/Waymesh-1.0.0.apk)
+[![Android 8 or later](https://img.shields.io/badge/Android-8%2B-073F37?style=for-the-badge)](#install-and-update)
+[![License BSD 3 Clause](https://img.shields.io/badge/License-BSD--3--Clause-073F37?style=for-the-badge)](LICENSE)
+[![GitHub release downloads](https://img.shields.io/github/downloads/mako-code/waymesh/total?label=Downloads&style=for-the-badge&color=073F37)](https://github.com/mako-code/waymesh/releases)
+
+[Watch the 32-second tour](https://github.com/mako-code/waymesh/releases/download/v1.0.0/Waymesh-tour.mp4) · [Release notes and checksums](https://github.com/mako-code/waymesh/releases/latest) · [Help](docs/faq.md) · [Privacy](android/src/main/res/raw/waymesh_privacy.txt) · [Security](SECURITY.md)
 
 <p align="center">
-  <img src="metadata/en-US/images/phoneScreenshots/1.png" width="31%" alt="Light home screen with four devices, connection status and exit node">
-  <img src="metadata/en-US/images/phoneScreenshots/2.png" width="31%" alt="Dark home screen with home-nas pinned and highlighted on the globe">
-  <img src="metadata/en-US/images/phoneScreenshots/4.png" width="31%" alt="Ping history for office-pc with ten replies and a direct connection">
+  <img src="metadata/en-US/images/phoneScreenshots/1.png" width="31%" alt="Light home screen with device labels on a dotted globe">
+  <img src="metadata/en-US/images/phoneScreenshots/2.png" width="31%" alt="Dark mode with a pinned home server highlighted">
+  <img src="metadata/en-US/images/phoneScreenshots/4.png" width="31%" alt="Ten direct ping replies plotted over time">
 </p>
 
-## Everyday use
+## Why Waymesh?
 
-- **Find a device.** Search right above the device list by name, owner, IP or full DNS name. Use the sliders to sort by name or put online devices first. Choose **Online only** to hide offline devices. **Default** restores your pinned order. Tap the copy icon for an address or open a device to ping it or send a file with Taildrop.
-- **See where traffic goes.** Check VPN status and the selected exit node together. Review DNS, subnet routes and which apps use the VPN.
-- **Check a connection.** Ping a device to see latency and the path each reply took. Stop early or run it again. Under **Settings → Network health**, review a short summary before copying it. The summary leaves out names, addresses, warning text and logs.
-- **Make it yours.** Follow the system theme or choose light or dark. In **Settings → Appearance**, pick Iris, Lagoon or Coral from Material 3 Expressive, or try Alpine, Dune and Solstice. Solstice adds optional snowfall around the globe. Android 12 and newer can also follow your device colors. Motion adapts to your display, pauses in Battery Saver and settles after a few seconds. Turn it off under **Settings → Appearance**. See the [120 Hz test results](docs/verification.md#signed-in-motion-on-pixel-7-pro).
+Waymesh uses the Tailscale network engine and works with your existing tailnet. The [official Android client](https://tailscale.com/docs/install/android) is maintained by Tailscale. Waymesh has its own interface, support channel and signed GitHub releases.
 
-Drag sideways on the globe to spin it, then move up or down to tilt it. Double-tap the dotted surface to reset the view. A vertical swipe scrolls the page. Up to four device labels stay in place as you rotate the globe. Their positions are illustrative and do not reveal device locations.
+| What you want to do | How it works in Waymesh |
+| --- | --- |
+| Get connected | Open sign-in in a browser tab, retry a failed handoff and keep the VPN off while waiting for device approval. |
+| Find a machine | Rotate the globe, tap a label or search by name, owner or IP without leaving Home. Pin favorites and save web shortcuts. |
+| Switch between home and travel | Apply a saved combination of exit node, network DNS preference and split tunneling rules. |
+| Take a break | Pause for 15 minutes or an hour. A manual disconnect suspends automatic connections until you opt back in. |
+| Check a connection | View ping times and direct or relayed replies. Open Network health for a suggested next step. |
+| Keep an eye on the VPN | Add a home screen widget or request an optional status bar chip on Android 16 and later. |
 
-## Connection controls · preview
+Globe positions are illustrative. They do not reveal where your devices are.
 
-Tap the connection status on Home or open **Settings → Connection controls**.
+## Install and update
 
-- **Take a break.** On Android 10+, pause for 15 minutes or an hour. Reconnect early or choose **Stay disconnected** to cancel automatic resume. Android can delay or prevent background starts.
-- **Switch routes.** Choose favorite exit nodes for Home. Save the current exit node, network DNS preference and app selection as a profile, then review it before applying. The app selection affects all accounts.
-- **Automate connections.** Request a connection on cellular or Wi-Fi changes while Waymesh is running. You can skip a named Wi-Fi network. Android may hide its name without location access. Unknown names still trigger a connection. Rules never disconnect based on a network name. A manual disconnect or **Stay disconnected** suspends automatic connections from network rules and Places across the app. Connect manually to restore them, or choose **Resume rules** to wait for the next event.
-- **Investigate problems.** Network health offers a next action and an on-demand check. Review connection counts, direct and relayed ping replies and app traffic. Optional local history keeps up to 50 events. Turning history off clears it.
+1. Download **Waymesh-1.0.0.apk** from [GitHub Releases](https://github.com/mako-code/waymesh/releases/latest). One APK covers ARM64, ARMv7, x86 and x86-64 on Android 8 or newer.
+2. Compare the APK’s SHA-256 digest with the release’s **SHA256SUMS**. See [Verify the signer](SECURITY.md#verify-the-signer) for the production certificate.
+3. Open the APK and follow Android’s installer prompts. If you grant your browser or file manager permission to install apps, you can revoke it afterward.
+4. Choose **Get Started → Allow VPN access → Sign in with Tailscale**. Finish in the browser and return to Waymesh. For a different server or an auth key choose **Other sign-in options**.
 
-**Android Private DNS.** On an unmanaged split connection with a named Private DNS provider, Waymesh leaves DNS to Android. **Smart DNS** matches short names and full MagicDNS names against visible devices locally. Open Search or Settings → DNS settings → Look up a device. Select a match to ping it or copy its IP for other apps. This does not change system DNS, install a DNS-only VPN or send your query to a DNS provider. Android keeps handling public lookups after disconnect. The saved Tailscale DNS preference applies again when you return to Automatic. Exit nodes and managed configurations keep their own DNS behavior.
+**Updates are manual.** Install a newer signed APK over the existing public copy. Keep the same app installed to retain local data. Development builds use a different key and [require a separate migration](docs/faq.md#what-if-android-refuses-the-update).
 
-Open device details to save a web bookmark. To retry a failed Taildrop file, tap the recipient while the share screen is open and choose the file. Add the **Waymesh** widget from your launcher for status and quick connection controls.
+The app ID is `app.waymesh.android`. You can keep the official client installed. Android allows one active VPN per profile, so connecting may replace your current VPN. If sign-in stalls or the network requires approval, see [sign-in help](docs/faq.md#sign-in-never-opens).
 
-See the [preview scope and verification checklist](docs/feature-priorities.md) before relying on automation.
+## Make it yours
 
-## Try it
+Choose a Material 3 Expressive palette, follow your Android device colors or try Alpine, Dune and Solstice. Under **Settings → Appearance**, adjust light and dark mode, motion and optional seasonal snowfall.
 
-Waymesh will distribute signed Android APKs exclusively through GitHub Releases. The first release is still in preparation. To build for an ARM64 phone now, set up the [build environment](docs/building.md) and run these commands from the repository root.
+<p align="center">
+  <img src="docs/images/themes/Iris-light.png" width="31%" alt="Iris in light mode">
+  <img src="docs/images/themes/Dune-light.png" width="31%" alt="Dune in light mode">
+  <img src="docs/images/themes/Solstice-light.png" width="31%" alt="Solstice in light mode">
+  <br>
+  <img src="docs/images/themes/Iris-dark.png" width="31%" alt="Iris in dark mode">
+  <img src="docs/images/themes/Dune-dark.png" width="31%" alt="Dune in dark mode">
+  <img src="docs/images/themes/Solstice-dark.png" width="31%" alt="Solstice in dark mode">
+</p>
 
-```sh
-make tailscale-debug GOMOBILE_TARGET=android/arm64
-adb install -r tailscale-debug.apk
-```
+## Connection controls
 
-Choose **Get Started → Allow VPN access**, review Android’s prompt, then choose **Sign in with Tailscale**. The account page opens in a browser tab inside Waymesh when supported. Close the tab if it stays open. Use **Other sign-in options** for an alternate server or auth key. If you skip setup or update from a previous version, choose **Guided setup** on the signed-out screen. The app ID is `app.waymesh.android`. You can install it alongside the official client. Android allows one active VPN per user or profile, so connecting may replace your current VPN.
+Open **Settings → Connection controls** to manage profiles, network rules and pauses. App selection applies across accounts. Network rules respond to changes while Waymesh runs. Android may hide a Wi-Fi name or delay a reconnect. Manual disconnect pauses both network rules and Places.
 
-If the network requires device approval, Waymesh waits before routing traffic. Open the admin console or ask an administrator to approve this device. When sign-in stalls, check the hostname in the retry message against your DNS filter log. Waymesh uses your existing DNS settings.
+**Private DNS.** With a named provider and an unmanaged split connection, Android continues to handle public lookups. Waymesh resolves visible devices locally by short name or full MagicDNS name. Copy the IP for other apps. This lookup stays inside Waymesh. Exit nodes and managed policies can change DNS behavior.
 
-**Live connection status** is optional. In **Settings → Notifications**, enable the **Status bar chip** on Android 16 or newer to request a **VPN ON** indicator beside the clock while Waymesh is in the background. Android controls when it appears. Tap the chip to disconnect or turn the chip off while staying connected. **Connection timer** adds elapsed time to the VPN notification independently. Both options start off. You can finish setup without granting notification permission.
+**Places is experimental.** Choose **Settings → Places** to search for a landmark, enter coordinates or use your current location. Choose an arrival or departure action and a radius. Monitoring needs Google Play services and precise background location access. Android’s geocoder may send your search to its provider. Crossings can be delayed or missed. Keep the VPN on manually if interruptions would put traffic at risk.
 
-**External automation** starts off. Enable **Allow control from other apps** under **Settings → Connection controls** only if you trust every installed app to request VPN or exit-node changes. Waymesh widgets, shortcuts, notifications and Places work with this switch off.
-
-**Privacy** · Read the [Waymesh privacy notice](android/src/main/res/raw/waymesh_privacy.txt) or open it offline in **About Waymesh**. Remote client logging starts off on unmanaged installations. Managed devices can require logging.
-
-## Places · experimental
-
-Under **Settings → Places**, search for an address or landmark, enter decimal coordinates such as `52.516, 13.377`, or choose **Use current location**. Select a result, give it a name, set a radius and choose what happens when you arrive or leave. For example, leave the VPN unchanged on arrival and request a connection on departure. Saving a rule does not switch the VPN.
-
-Address suggestions use Android’s geocoder. Your provider may receive the search text. A complete coordinate pair is parsed locally. Monitoring requires Google Play services, precise location and background access. Waymesh keeps saved areas on the phone and uses system geofencing without recording a trip history. You can pause or forget each rule. Automatic disconnection requires Android 10 or later and respects always-on and managed VPN restrictions.
-
-**Events may be delayed or missed.** Keep the VPN on manually when uninterrupted routing matters. See [verification limits](docs/verification.md#places) before relying on automation.
+**Privacy and automation.** Remote client logging starts off on unmanaged installations. Control by external apps starts off too. Enabling it allows other apps on your phone to request VPN or exit-node changes. Read the [privacy notice](android/src/main/res/raw/waymesh_privacy.txt) before enabling optional features.
 
 ## Project
 
-[Contribute](CONTRIBUTING.md) · [Browse the source artwork](docs/brand/mark.svg) · [License](LICENSE) · [Patents](PATENTS)
+[Build locally](docs/building.md) · [Test results](docs/verification.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Press kit](docs/brand/README.md) · [License](LICENSE) · [Patents](PATENTS)
 
-Waymesh builds on [tailscale/tailscale-android](https://github.com/tailscale/tailscale-android) and uses the Tailscale network engine. It is an independent community fork. Tailscale Inc. does not publish or support Waymesh. WireGuard is a registered trademark of Jason A. Donenfeld.
+Waymesh builds on [tailscale/tailscale-android](https://github.com/tailscale/tailscale-android). Tailscale Inc. does not publish or support Waymesh. WireGuard is a registered trademark of Jason A. Donenfeld.

@@ -191,7 +191,7 @@ tailscale-test.apk: version gradle-dependencies
 # Command that (re)generates tailscale.version from the current git HEAD and
 # go.mod state. VERSION_LONG's trailing -g<hash> is this repo's HEAD, so this
 # must be re-run after any commit that should be reflected in the version (see
-# tag_release / bumposs).
+# docs/building.md).
 MKVERSION := ./tool/go run tailscale.com/cmd/mkversion
 
 # Branch commits update the branch ref without necessarily touching .git/HEAD.
@@ -281,18 +281,6 @@ androidpath:
 	@echo "export ANDROID_HOME=$(ANDROID_HOME)"
 	@echo "export ANDROID_SDK_ROOT=$(ANDROID_SDK_ROOT)"
 	@echo 'export PATH=$(ANDROID_HOME)/cmdline-tools/latest/bin:$(ANDROID_HOME)/platform-tools:$$PATH'
-
-.PHONY: tag_release
-tag_release: tailscale.version ## Tag the current commit with the current version
-	source tailscale.version && git tag -a "$${VERSION_LONG}" -m "OSS and Version updated to $${VERSION_LONG}"
-
-.PHONY: bumposs ## Bump to the latest oss and update the versions.
-bumposs: update-oss tailscale.version
-	source tailscale.version && git commit -sm "android: bump OSS" -m "OSS and Version updated to $${VERSION_LONG}" -m "skip-issuebot" go.toolchain.rev go.mod go.sum
-	@# Regenerate tailscale.version so VERSION_LONG's -g<hash> points at the
-	@# bump commit we just created, not its parent.
-	$(MKVERSION) > tailscale.version
-	source tailscale.version && git tag -a "$${VERSION_LONG}" -m "OSS and Version updated to $${VERSION_LONG}"
 
 # Resolve a release tag, then take the compiler revision from that exact module.
 # Never mix the development branch toolchain with the stable engine.

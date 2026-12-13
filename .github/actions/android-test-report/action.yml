@@ -1,5 +1,5 @@
 name: android-test-report
-description: Summarize each test case for the job summary and Slack, and upload the failed cases' recordings
+description: Summarize each test case for the job summary, and upload the failed cases' recordings
 
 inputs:
   check:
@@ -133,7 +133,7 @@ runs:
         archive: false
         retention-days: 14
 
-    - name: Summarize for Slack
+    - name: Write structured report
       id: report
       if: always()
       shell: bash

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security issue privately
+    url: https://github.com/mako-code/waymesh/security/advisories/new
+    about: Use a private report for security, privacy or traffic exposure.
+  - name: Waymesh troubleshooting
+    url: https://github.com/mako-code/waymesh/blob/main/docs/faq.md
+    about: Check sign-in, approval, DNS, automation and upgrade guidance.

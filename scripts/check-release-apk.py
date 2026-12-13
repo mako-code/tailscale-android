@@ -57,9 +57,13 @@ def verify_engine(data, path, version, digest):
         raise ValueError(f"{path} does not contain the pinned tailscale.com {version} and checksum")
 
 
-def verify(apk):
+def verify(apk, revision=None):
+    if revision and not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Expected the full Git SHA of the release commit")
     version, digest = pinned_engine()
     with zipfile.ZipFile(apk) as archive:
+        if "assets/debug_policies.json" in archive.namelist():
+            raise ValueError("Debug policies must never be shipped")
         libs = [f for f in archive.namelist() if f.startswith("lib/") and f.endswith(".so")]
         if len(set(libs)) != len(libs):
             raise ValueError("Duplicate native libraries")
@@ -85,13 +89,19 @@ def verify(apk):
                 verify_library(data, abi, path)
                 if path == engine:
                     verify_engine(data, path, version, digest)
+                    if revision:
+                        stamp = revision.encode()
+                        if stamp not in data or stamp + b"-dirty" in data:
+                            raise ValueError(f"{path} was not built from clean revision {revision}")
             print(f"{abi}: Tailscale {version} verified, {len(paths)} ELF libraries verified (16 KB)")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
+    parser.add_argument("--revision", help="Require a clean native build of this full Git SHA")
+    args = parser.parse_args()
     try:
-        verify(parser.parse_args().apk)
+        verify(args.apk, args.revision)
     except (ValueError, struct.error, zipfile.BadZipFile) as error:
         parser.error(str(error))

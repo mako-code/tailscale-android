@@ -6,11 +6,9 @@ concurrency:
 
 on:
   workflow_dispatch:
-  schedule:
-    # Three runs a night, at 07:13, 07:33 and 07:53 UTC, to catch flaky tests.
-    - cron: "13,33,53 7 * * *"
   push:
     branches:
+      - main
       - "release-branch/*"
   pull_request:
 
@@ -26,6 +24,8 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Enable KVM
         run: |

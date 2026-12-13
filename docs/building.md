@@ -31,7 +31,7 @@ The unsigned release APK is in `android/build/outputs/apk/release/`. Keep privat
 
 Run `make update-oss` only when intentionally refreshing the engine. It resolves the latest stable Tailscale module and takes the Go toolchain revision from that same tag. Review the changes to `go.mod`, `go.sum` and `go.toolchain.rev`, then run `make version` and check for `VERSION_TRACK="stable"`. Regular builds use the recorded pin. The APK check compares each packaged engine’s Go version and module checksum against the checked-out release source, so run it from the matching revision.
 
-Run `make waymesh-release` from the reviewed checkout. This builds the Go engine for ARM64, ARMv7, x86 and x86-64, runs formatting checks, JVM tests and full release lint, assembles the minified APK and checks native architecture and alignment. The `release` target is an alias. Neither target signs, uploads or creates a Git tag. A local single-ABI build cannot serve as a universal release.
+Use a clean checkout of the reviewed commit. Prefer a Git clone over GitHub’s automatically generated source archive. The build generates `tailscale.version` from Git metadata. Run `make waymesh-release`. This builds the Go engine for ARM64, ARMv7, x86 and x86-64, runs formatting checks, JVM tests and full release lint, assembles the minified APK and checks native architecture and alignment. The `release` target is an alias. Neither target signs, uploads or creates a Git tag. A local single-ABI build cannot serve as a universal release.
 
 Keep `app.waymesh.android`. Set `waymeshVersionName` and increment `waymeshVersionCode` in [gradle.properties](../android/gradle.properties) for each release. Use multiples of ten to leave room for the TV variant. The engine revision is tracked separately in `go.mod` and `tailscale.version`. Have a second copy of the original production key and a separately recoverable password before publication.
 
@@ -42,17 +42,23 @@ apksigner sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" --v4-signing-enabled
   --out "$APK" android/build/outputs/apk/release/android-release-unsigned.apk
 apksigner verify --verbose --print-certs "$APK"
 zipalign -c -P 16 4 "$APK"
-python3 scripts/check-release-apk.py "$APK"
+python3 scripts/check-release-apk.py "$APK" --revision "$(git rev-parse HEAD)"
 shasum -a 256 "$APK"
 ```
 
 Check the certificate SHA-256 against the independently recorded signing identity. Archive the matching `android/build/outputs/mapping/release/`, `android/build/waymesh-symbols/` and source revision privately. Verify a clean install and a same-signer upgrade on test devices. Keep development installs intact unless their owners have agreed to a reinstall. A different signing certificate prevents in-place upgrades.
 
+## Prepare a release
+
+Use the Waymesh version for the tag, for example `v1.0.0`. Keep the Tailscale module and Java package names intact for upstream compatibility. The optional `--revision` check compares the clean Git SHA in every engine with the supplied commit. Before creating a release, check the source tree is clean, verify the signing certificate, then repeat the checks on the signed APK.
+
+Prepare the signed APK, SHA256SUMS, LICENSE, PATENTS, PRIVACY.txt, THIRD-PARTY-NOTICES.txt and any linked tour alongside the release notes. Generate checksums after signing. Keep keys, debug copies, symbol archives and raw device logs out of the public assets. Confirm links in the README and test that the previous official APK upgrades in place. GitHub Actions uses only unsigned builds and disposable test keys.
+
 ## Profiled release installs
 
 The APK includes a [Baseline Profile](../android/src/main/baseline-prof.txt) for the globe, navigation and common screens. The Android Gradle plugin combines it with library profiles. To [apply the profile at install time](https://developer.android.com/topic/performance/baselineprofiles/manually-create-measure), use the matching dex metadata from the same build. Check `output-metadata.json` in the release directory for the correct API range.
 
-For the ARM64 preview on Android 12 or later, put the signed APK and the matching `.dm` file in the same directory and run the following there.
+For an ARM64 install on Android 12 or later, put the signed APK and the matching `.dm` file in the same directory and run the following there.
 
 ```sh
 adb install-multiple -r Waymesh-arm64.apk Waymesh-arm64.dm

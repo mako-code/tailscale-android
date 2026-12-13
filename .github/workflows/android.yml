@@ -8,15 +8,20 @@ on:
   pull_request:
     # all PRs on all branches
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
-    if: "!contains(github.event.head_commit.message, '[ci skip]')"
+    timeout-minutes: 75
 
     steps:
       - name: Check out code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
         with:
           go-version-file: "go.mod"
@@ -49,23 +54,6 @@ jobs:
         run: make test
 
       - name: Verify the universal Waymesh release and full lint
-        run: make waymesh-release
-
-  notify:
-    needs: build
-    if: always() && github.event_name == 'pull_request' && github.run_attempt != '1'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read
-
-    steps:
-      - name: Check out code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Post results to Slack
-        uses: ./.github/actions/android-slack-notify
-        with:
-          webhook: ${{ secrets.ANDROID_SLACK_WEBHOOK_URL }}
-          result: ${{ needs.build.result }}
+        run: |
+          make waymesh-release
+          python3 scripts/check-release-apk.py android/build/outputs/apk/release/android-release-unsigned.apk --revision "$(git rev-parse HEAD)"

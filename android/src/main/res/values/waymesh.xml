@@ -90,5 +90,5 @@
     <string name="wm_engine_version">Tailscale engine %1$s</string>
     <string name="wm_engine_notices">Tailscale dependency notices</string>
     <string name="wm_service_privacy">Tailscale privacy policy</string>
-    <string name="wm_project_help">Waymesh project and support</string>
+    <string name="wm_project_help">Report a Waymesh issue</string>
 </resources>
