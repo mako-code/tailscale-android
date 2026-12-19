@@ -53,7 +53,6 @@ jobs:
         run: make android-integration-test-run 2>&1 | tee "integration-test-${GITHUB_RUN_ATTEMPT}.log"
 
       - name: Report test results
-        id: report
         if: always()
         continue-on-error: true
         uses: ./.github/actions/android-test-report
