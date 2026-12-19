@@ -44,8 +44,8 @@ type App struct {
 	dataDir string
 
 	// passes along SAF file information for the taildrop manager
-	directFileRoot  string
-	shareFileHelper ShareFileHelper
+	directFileRoot string
+	fileOps        *androidFileOps
 
 	// appCtx is a global reference to the com.tailscale.ipn.App instance.
 	appCtx AppContext
@@ -427,7 +427,7 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 	}
 	lb, err := ipnlocal.NewLocalBackend(logf, logID.Public(), sys, 0)
 	if ext, ok := ipnlocal.GetExt[*taildrop.Extension](lb); ok {
-		ext.SetFileOps(newAndroidFileOps(a.shareFileHelper))
+		ext.SetFileOps(a.fileOps)
 	}
 
 	if err != nil {
@@ -460,7 +460,7 @@ func (a *App) watchFileOpsChanges() {
 		select {
 		case helper := <-onShareFileHelper:
 			log.Printf("Got ShareFileHelper")
-			a.shareFileHelper = helper
+			a.fileOps.setHelper(helper)
 		}
 	}
 }
