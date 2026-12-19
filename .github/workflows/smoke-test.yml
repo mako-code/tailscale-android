@@ -9,7 +9,7 @@ on:
   push:
     branches:
       - main
-      - "release-branch/*"
+      - "waymesh/release-*"
   pull_request:
 
 permissions:
