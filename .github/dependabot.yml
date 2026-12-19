@@ -7,6 +7,9 @@ updates:
       interval: "monthly"
     cooldown:
       default-days: 14
+    ignore:
+      # Pinned in libs.versions.toml until a dedicated formatter migration.
+      - dependency-name: "com.ncorti.ktfmt.gradle*"
 
   ## Go dependencies are managed through the OSS sync process rather
   ## than updated independently by Dependabot
