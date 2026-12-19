@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Command deeplink-probe fires a tailscale://navigate/<path> URI at an
+// Command deeplink-probe fires a waymesh://navigate/<path> URI at an
 // attached device three ways (BROWSABLE implicit, bare implicit, explicit
 // component) and tails the relevant logcat lines so you can confirm
 // DeepLinkNavigator saw the intent.
@@ -32,7 +32,7 @@ func main() {
 	if flag.NArg() >= 1 {
 		tail = flag.Arg(0)
 	}
-	uri := "tailscale://navigate/" + strings.TrimPrefix(tail, "/")
+	uri := "waymesh://navigate/" + strings.TrimPrefix(tail, "/")
 
 	logPath := filepath.Join(os.TempDir(), "deeplink-probe.log")
 	logFile, err := os.Create(logPath)
@@ -56,7 +56,7 @@ func main() {
 	}{
 		{"implicit (BROWSABLE)", "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d '" + uri + "'"},
 		{"implicit (no category)", "am start -W -a android.intent.action.VIEW -d '" + uri + "'"},
-		{"explicit component", "am start -W -n com.tailscale.ipn/.MainActivity -a android.intent.action.VIEW -d '" + uri + "'"},
+		{"explicit component", "am start -W -n app.waymesh.android/com.tailscale.ipn.MainActivity -a android.intent.action.VIEW -d '" + uri + "'"},
 	}
 	for _, f := range fires {
 		fmt.Fprintf(tee, "=== %s ===\n", f.label)

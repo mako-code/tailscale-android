@@ -28,6 +28,18 @@ With a named Android Private DNS provider and a normal split connection, search 
 
 Disconnect using the Home switch. During a timed pause choose **Stay disconnected**. This suspends network rules and Places across accounts. Connect manually to re-enable them or use **Settings → Connection controls → Resume rules** to wait for the next event. Android can delay scheduled resumes.
 
+## How do I control Waymesh from Tasker or another app?
+
+Turn on **Settings → Connection controls → Allow control from other apps**. Waymesh ignores requests from other apps while it is off. Managed devices can block them. Send an intent with the package set to `app.waymesh.android`.
+
+| Action | Target | Extras |
+| --- | --- | --- |
+| `app.waymesh.android.CONNECT_VPN` | Activity `com.tailscale.ipn.AutomationActivity` or broadcast receiver `com.tailscale.ipn.IPNReceiver` | None |
+| `app.waymesh.android.DISCONNECT_VPN` | Activity `com.tailscale.ipn.AutomationActivity` or broadcast receiver `com.tailscale.ipn.IPNReceiver` | None |
+| `app.waymesh.android.USE_EXIT_NODE` | Broadcast receiver `com.tailscale.ipn.IPNReceiver` | `exitNode` (string): the exit node's device name. Leave it out to stop using an exit node. `allowLanAccess` (boolean, default false) |
+
+Prefer the activity for connecting, because it still works after Android has stopped Waymesh in the background. The official client uses `com.tailscale.ipn` action names, so update profiles copied from it.
+
 ## Why did a place or Wi-Fi rule miss a change?
 
 Places needs Google Play services, system location and precise background access. A saved place reacts to future boundary crossings. Saving a place does not immediately switch the VPN. Network rules run while Waymesh is running. Android can withhold Wi-Fi names, so a named exception may not match. Check manual hold before relying on automation. Keep the VPN on manually when continuity matters.

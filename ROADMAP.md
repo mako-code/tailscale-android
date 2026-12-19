@@ -18,6 +18,6 @@ The [feature checklist](docs/feature-priorities.md) tracks the first ten additio
 
 ## 3. GitHub Releases and larger screens
 
-- Keep signed APKs on GitHub Releases. Evaluate an optional update checker after 1.0.0. Keep manual installation available.
+- Keep signed APKs on GitHub Releases. Evaluate an optional update checker. Keep manual installation available.
 - Verify the exact signed APK on a clean install and a same-key update. Check that every supported CPU architecture includes the VPN engine. Publish checksums, the signer fingerprint, license notices and upgrade instructions with the release.
 - Validate TV navigation and QR login before advertising TV support. Validate the widget and evaluate larger-screen layouts after phone regressions are covered.

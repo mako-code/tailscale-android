@@ -10,7 +10,9 @@ on:
   push:
     branches:
       - main
-      - "release-branch/*"
+      - "waymesh/release-*"
+    tags:
+      - "v*"
   pull_request:
     # all PRs on all branches
 
