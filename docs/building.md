@@ -4,9 +4,11 @@ Run commands from the repository root. The Android Gradle project lives in `andr
 
 ## Toolchain
 
-Use a Go installation compatible with [go.mod](../go.mod), JDK 21, Make, Git and the Android SDK with Command-line Tools (latest). Set `ANDROID_HOME` and `JAVA_HOME` for your installation. See [gradle.properties](../android/gradle.properties) for SDK versions.
+Install JDK 21, Make, Git, Python 3 and the Android SDK with Command-line Tools (latest). Set `ANDROID_HOME` and `JAVA_HOME` for your installation. See [gradle.properties](../android/gradle.properties) for SDK versions.
 
-The Makefile targets Android API 36 and compiles against 37.2 with Build Tools 36.0.0. Use the SDK Manager or review `make androidsdk` first. That target accepts SDK licenses and updates installed tools. The repository pins NDK 27.0.11902837 for Go, native debug symbols and Gradle. Install that revision before building.
+A system Go installation is not used. Every Make target runs Go through `tool/go`, which downloads the Tailscale Go toolchain named in [go.toolchain.rev](../go.toolchain.rev) to `~/.cache/tailscale-go` and checks it against [go.toolchain.sha256](../go.toolchain.sha256). The first build needs network access. For an offline build, set `TOOLCHAINDIR` to an extracted copy of that same toolchain.
+
+The Makefile targets Android API 36 and compiles against 37.2 with Build Tools 36.0.0. Use the SDK Manager or review `make androidsdk` first. That target accepts SDK licenses and installs the listed packages. The repository pins NDK 27.0.11902837 for Go, native debug symbols and Gradle. Install that revision before building.
 
 ## Local build
 
@@ -29,7 +31,7 @@ The unsigned release APK is in `android/build/outputs/apk/release/`. Keep privat
 
 ## GitHub release APK
 
-Run `make update-oss` only when intentionally refreshing the engine. It resolves the latest stable Tailscale module and takes the Go toolchain revision from that same tag. Review the changes to `go.mod`, `go.sum` and `go.toolchain.rev`, then run `make version` and check for `VERSION_TRACK="stable"`. Regular builds use the recorded pin. The APK check compares each packaged engine’s Go version and module checksum against the checked-out release source, so run it from the matching revision.
+Run `make update-oss` only when intentionally refreshing the engine. It resolves the latest stable Tailscale module and takes the Go toolchain revision from that same tag. Review the changes to `go.mod`, `go.sum`, `go.toolchain.rev` and `go.toolchain.sha256`, then run `make version` and check for `VERSION_TRACK="stable"`. Regular builds use the recorded pin. The APK check compares each packaged engine’s Go version and module checksum against the checked-out release source, so run it from the matching revision.
 
 For distribution, build outside user home directories. Even with path trimming, gomobile writes the absolute module replacement directory into Go build metadata. On macOS or Linux, start from a clean checkout of the reviewed commit, then use an isolated directory for the build.
 
